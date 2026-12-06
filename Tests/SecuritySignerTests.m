@@ -66,7 +66,11 @@ static void testCertificateImports(void) {
 static void checkSignature(NSURL *url) {
     SecStaticCodeRef code = NULL;
     assert(SecStaticCodeCreateWithPath((__bridge CFURLRef)url, kSecCSDefaultFlags, &code) == errSecSuccess);
-    assert(SecStaticCodeCheckValidity(code, kSecCSCheckAllArchitectures, NULL) == errSecSuccess);
+    CFErrorRef validationError = NULL;
+    OSStatus status = SecStaticCodeCheckValidityWithErrors(code, kSecCSCheckAllArchitectures, NULL, &validationError);
+    NSError *error = CFBridgingRelease(validationError);
+    if (status != errSecSuccess) NSLog(@"Signature verification failed for %@: %d %@", url.path, (int)status, error);
+    assert(status == errSecSuccess);
     CFRelease(code);
 }
 

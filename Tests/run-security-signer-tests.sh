@@ -35,17 +35,19 @@ cat > "$test_root/LiveContainerSwiftUI-Swift.h" <<'OBJC'
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 @protocol LCPKCS12ParserTestBridge
-+ (SecIdentityRef _Nullable)identityWithData:(NSData *)data password:(NSString *)password error:(NSError **)error;
++ (SecIdentityRef _Nullable)identityWithData:(NSData * _Nonnull)data password:(NSString * _Nonnull)password error:(NSError * _Nullable * _Nullable)error;
 @end
 #define LCPKCS12Parser ((Class<LCPKCS12ParserTestBridge>)NSClassFromString(@"LCPKCS12Parser"))
 OBJC
 
 openssl_bin="$(brew --prefix openssl@3)/bin/openssl"
 "$openssl_bin" req -x509 -newkey rsa:2048 -nodes -keyout "$fixtures/rsa.key" -out "$fixtures/rsa.pem" \
-    -days 2 -subj /CN=LiveContainer-Signer-Test/OU=TESTTEAM42 >/dev/null 2>&1
+    -days 2 -subj /CN=LiveContainer-Signer-Test/OU=TESTTEAM42 \
+    -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature >/dev/null 2>&1
 "$openssl_bin" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
     -keyout "$fixtures/ec.key" -out "$fixtures/ec.pem" -days 2 \
-    -subj /CN=LiveContainer-EC-Test/OU=TESTTEAM42 >/dev/null 2>&1
+    -subj /CN=LiveContainer-EC-Test/OU=TESTTEAM42 \
+    -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature >/dev/null 2>&1
 for kind in rsa ec; do
     "$openssl_bin" x509 -in "$fixtures/$kind.pem" -outform DER -out "$fixtures/$kind.der"
     "$openssl_bin" pkcs12 -export -inkey "$fixtures/$kind.key" -in "$fixtures/$kind.pem" \
