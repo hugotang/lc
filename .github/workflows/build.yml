@@ -99,6 +99,8 @@ jobs:
           "$RUNNER_TEMP/guest-preferences-routing-tests"
           clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation Tests/GuestExtensionSigningTests.m -o "$RUNNER_TEMP/guest-extension-signing-tests"
           "$RUNNER_TEMP/guest-extension-signing-tests"
+      - name: Test Security signer and PKCS12 imports
+        run: bash Tests/run-security-signer-tests.sh
       - name: Test guest helper v2 transport
         run: |
           clang -fobjc-arc -fmodules -Wall -Wextra -Wno-unused-parameter -I LiveContainer -I LiveContainer/Tweaks -framework Foundation Tests/GuestPlugInHostTests.m -o "$RUNNER_TEMP/guest-plugin-host-tests"
@@ -148,9 +150,6 @@ jobs:
           file_to_build=`ls -A | grep -i \\.xcworkspace\$ || ls -A | grep -i \\.xcodeproj\$`
           file_to_build=`echo $file_to_build | awk '{$1=$1;print}'`
           echo "file_to_build=$file_to_build" >> $GITHUB_OUTPUT
-      - name: Prepare Dependencies
-        run: |
-          sh .github/prepare_dependencies.sh
       - name: Archive
         id: archive
         env:

@@ -420,32 +420,25 @@
         return;
     }
     
-    // Sign app if JIT-less is set up
-        NSURL *appPathURL = [NSURL fileURLWithPath:appPath];
-            void (^signCompletionHandler)(BOOL success, NSError *error)  = ^(BOOL success, NSError *_Nullable error) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"SigningInProgress"];
-                    bool signatureValid = success && checkCodeSignature(executablePath.UTF8String);
-                    LCGuestExtensionSigningDidComplete(info, success, signatureValid);
-                    if(!success) {
-                        completetionHandler(NO, error.localizedDescription);
-                    } else {
-                        if(signatureValid) {
-                            [self save];
-                            completetionHandler(YES, [error localizedDescription]);
-                        } else {
-                            completetionHandler(NO, @"lc.signer.latestCertificateInvalidErr");
-                        }
-                    }
-                    
-                });
-            };
-            
-            __block NSProgress *progress = [LCUtils signAppBundleWithZSign:appPathURL completionHandler:signCompletionHandler];
-
-            if (progress) {
-                progressHandler(progress);
+    NSURL *appPathURL = [NSURL fileURLWithPath:appPath];
+    NSProgress *progress = [LCUtils signAppBundleWithURL:appPathURL completionHandler:^(BOOL success, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:@"SigningInProgress"];
+            BOOL signatureValid = success && checkCodeSignature(executablePath.UTF8String);
+            LCGuestExtensionSigningDidComplete(info, success, signatureValid);
+            if (!success) {
+                completetionHandler(NO, error.localizedDescription);
+            } else if (!signatureValid) {
+                completetionHandler(NO, @"lc.signer.latestCertificateInvalidErr");
+            } else {
+                [self save];
+                completetionHandler(YES, error.localizedDescription);
             }
+        });
+    }];
+    if (progress) {
+        progressHandler(progress);
+    }
 }
 
 - (NSString *)patchGuestExtensions {

@@ -1,4 +1,16 @@
-# Upstream sync — 3.8.48
+# Upstream sync — 3.8.49
+
+Integrates `LiveContainer/LiveContainer` main through `5e25b29094b47cce3112de078d5cf63ac363bb8d`, checked on 2026-12-06. This adds Security.framework signing (`0f09479`) and device-model details in the SideStore version overlay (`5e25b29`). Version **3.8.49** follows the verified 3.8.48 integration.
+
+The upstream signer replaces ZSign and OpenSSL for guest apps, nested helpers, tweaks, JIT-less diagnostics and ad-hoc IPA export. PKCS#12 import uses CryptoKit/CommonCrypto and SwiftASN1 **1.6.0**, pinned to revision `9f542610331815e29cc3821d3b6f488db8715517`. The old signer target, bundled framework and download step are removed. The fork keeps the hosted Xcode 26.2 build, Swift 5 mode, location bridging and configurable signing-team setting.
+
+Helper patch and signing revisions remain independent. The new signing callback clears pending helper signatures only after the entire request succeeds and the main executable passes the existing signature check; failed requests retain retry state. Existing multi-account windows, native recovery, workspace/shortcut routing, location, Dock, touch synchronization, app filters and guest-window compatibility remain intact. Certificate import now rejects a signing team that does not match the installed host. Certificate validity checks run off the main thread and return UI updates on the main queue.
+
+`Tests/run-security-signer-tests.sh` builds the production PKCS#12 parser and Security signer on macOS against the same pinned SwiftASN1 source. It creates disposable test certificates and checks RSA/EC identities, modern AES and legacy 3DES/RC2 formats, Unicode and empty passwords, invalid inputs, nested helper/tweak signing, fresh-inode replacement, failed-request propagation and ad-hoc signing. Existing helper recovery and UI suites remain enabled.
+
+Validation is pending the source-bound macOS build, signer/import tests, existing suites and both IPA variants. Package checks must confirm the removal of OpenSSL and ZSign, the Security.framework dependency and the usual version/source/helper/SideStore components. These checks do not establish on-device certificate trust/revocation, iOS Security signing, JIT-less startup, actual helper bootstrap/sandbox access or real Shortcuts delivery.
+
+## Previous helper and shortcut integration — 3.8.48
 
 Integrates `LiveContainer/LiveContainer` main through `f7965ef83fe281f008de180c2ac4a90f093451f9`, checked on 2026-11-28. The two new upstream commits add helper process discovery for LC2/LC3 (`69f82cc`) and repair the Launch App shortcut's `open-url` forwarding (`f7965ef`). Version **3.8.48** follows the verified 3.8.47 issue-fix build.
 
