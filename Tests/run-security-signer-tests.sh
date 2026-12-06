@@ -28,6 +28,18 @@ xcrun swiftc -swift-version 5 -parse-as-library -emit-library -emit-module -modu
     "$repo_root/LiveContainerSwiftUI/codesign/PKCS12Parser.swift" \
     "$repo_root/LiveContainerSwiftUI/codesign/PKCS12Crypto.swift" -o "$test_root/libSignerParser.dylib"
 
+# A standalone Swift library omits internal classes from its generated header.
+# The production parser still registers this @objc class and selector. Resolve
+# it through the runtime so this harness uses the unchanged implementation.
+cat > "$test_root/LiveContainerSwiftUI-Swift.h" <<'OBJC'
+#import <Foundation/Foundation.h>
+#import <Security/Security.h>
+@protocol LCPKCS12ParserTestBridge
++ (SecIdentityRef _Nullable)identityWithData:(NSData *)data password:(NSString *)password error:(NSError **)error;
+@end
+#define LCPKCS12Parser ((Class<LCPKCS12ParserTestBridge>)NSClassFromString(@"LCPKCS12Parser"))
+OBJC
+
 openssl_bin="$(brew --prefix openssl@3)/bin/openssl"
 "$openssl_bin" req -x509 -newkey rsa:2048 -nodes -keyout "$fixtures/rsa.key" -out "$fixtures/rsa.pem" \
     -days 2 -subj /CN=LiveContainer-Signer-Test/OU=TESTTEAM42 >/dev/null 2>&1

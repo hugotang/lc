@@ -138,6 +138,7 @@ static void testSigning(void) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         assert(argc == 2 && NSBundle.mainBundle.bundleIdentifier.length);
+        assert(NSClassFromString(@"LCPKCS12Parser"));
         fixtures = [NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
         testCertificateImports();
         testSigning();
