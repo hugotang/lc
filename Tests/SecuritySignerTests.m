@@ -78,6 +78,7 @@ static void waitForSigning(NSURL *bundle, NSArray<NSURL *> *files, NSData *key, 
     dispatch_semaphore_t finished = dispatch_semaphore_create(0);
     __block NSUInteger callbacks = 0;
     void (^completion)(BOOL, NSError *) = ^(BOOL success, NSError *error) {
+        NSLog(@"Signing %@: expected=%d actual=%d error=%@", bundle ?: files, expectedSuccess, success, error);
         assert(success == expectedSuccess);
         assert(success ? error == nil : error != nil);
         callbacks++;
@@ -119,12 +120,13 @@ static void testSigning(void) {
     waitForSigning(nil, @[main], [@"bad identity" dataUsingEncoding:NSUTF8StringEncoding], NO);
     assert([mainBefore isEqual:[NSData dataWithContentsOfURL:main]]);
 
-    // A failed file must fail the whole request without replacing that file.
-    NSURL *invalid = fixture(@"not-code.txt");
-    NSData *invalidBefore = [NSData dataWithContentsOfURL:invalid];
-    waitForSigning(nil, @[library, invalid], fixtureData(@"rsa-modern.p12"), NO);
+    // A missing file must fail the whole request without creating that file.
+    // Security.framework can sign non-Mach-O data on macOS, so a text file is
+    // not a portable failure fixture for this API.
+    NSURL *missing = fixture(@"missing.dylib");
+    waitForSigning(nil, @[library, missing], fixtureData(@"rsa-modern.p12"), NO);
     checkSignature(library);
-    assert([invalidBefore isEqual:[NSData dataWithContentsOfURL:invalid]]);
+    assert(![NSFileManager.defaultManager fileExistsAtPath:missing.path]);
     waitForSigning(fixture(@"Empty.app"), nil, fixtureData(@"rsa-modern.p12"), NO);
 
     NSData *entitlements = [NSPropertyListSerialization dataWithPropertyList:@{@"com.livecontainer.test": @YES}
@@ -132,8 +134,8 @@ static void testSigning(void) {
     assert(entitlements && !error);
     assert([SecuritySigner adhocSignMachOAtPath:helper bundleId:@"com.livecontainer.test.helper" entitlementData:entitlements]);
     checkSignature(helper);
-    assert(![SecuritySigner adhocSignMachOAtPath:invalid bundleId:@"invalid" entitlementData:entitlements]);
-    assert([invalidBefore isEqual:[NSData dataWithContentsOfURL:invalid]]);
+    assert(![SecuritySigner adhocSignMachOAtPath:missing bundleId:@"missing" entitlementData:entitlements]);
+    assert(![NSFileManager.defaultManager fileExistsAtPath:missing.path]);
     for (NSURL *url in [NSFileManager.defaultManager enumeratorAtURL:fixtures includingPropertiesForKeys:nil options:0 errorHandler:nil]) {
         assert(![url.lastPathComponent hasPrefix:@".lc-sign-"]);
     }

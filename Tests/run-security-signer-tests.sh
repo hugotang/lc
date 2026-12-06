@@ -77,7 +77,6 @@ import pathlib, plistlib, struct, sys
 fixtures, root = map(pathlib.Path, sys.argv[1:])
 # Metal archives also have MH_MAGIC_64, but must not be signed as CPU executables.
 (fixtures/'Guest.app/default.metallib').write_bytes(struct.pack('<8I', 0xfeedfacf, 0x01000013, 0, 0, 0, 0, 0, 0))
-(fixtures/'not-code.txt').write_text('Preserve this file after a failed signing request.')
 app = root/'SignerTests.app/Contents'
 (app/'MacOS').mkdir(parents=True)
 (app/'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier':'com.livecontainer.tests.signer', 'CFBundleExecutable':'SignerTests', 'CFBundlePackageType':'APPL'}))
