@@ -161,7 +161,10 @@ final class NativeAppWindowSession: ObservableObject {
     
     @objc class func openExistingAppWindow(dataUUID: String) -> Bool {
         guard let session = sessions.values.first(where: { $0.info.dataUUID == dataUUID }) else { return false }
-        if session.state.phase == .closed { return true }
+        if session.state.phase == .closed {
+            UserDefaults.standard.removeObject(forKey: "launchAppUrlScheme")
+            return true
+        }
         guard session.state.phase == .launching || session.state.phase == .running else { return false }
         if session.state.phase == .running, session.controller?.isAppRunning != true {
             session.controller?.appTerminationCleanUp()

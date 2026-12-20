@@ -172,7 +172,10 @@ static NSTimeInterval const LCTapSyncPreparationTimeout = 5;
     [self changed];
 }
 - (void)unregisterScene:(AppSceneViewController *)scene {
-    if ([self.scenes objectForKey:scene.dataUUID] != scene) return;
+    if ([self.scenes objectForKey:scene.dataUUID] != scene) {
+        [scene.tapSyncPeer invalidate];
+        return;
+    }
     if ([self isParticipant:scene.dataUUID]) [self stopWithStatus:@"lc.tapSync.unavailable" containers:@[scene.dataUUID]];
     [self.scenes removeObjectForKey:scene.dataUUID];
     [scene.tapSyncPeer invalidate];

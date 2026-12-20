@@ -32,13 +32,14 @@ NSString *LCLocationLocalized(NSString *key) {
 @property(nonatomic) BOOL guest;
 @end
 
+static NSMutableDictionary<NSString *, LCLocationSession *> *LCLocationSessions;
+
 @implementation LCLocationSession
 + (instancetype)sessionForPath:(NSString *)path title:(NSString *)title {
     NSAssert(NSThread.isMainThread, @"Location sessions use the main thread");
-    static NSMutableDictionary *sessions;
-    if (!sessions) sessions = [NSMutableDictionary new];
+    if (!LCLocationSessions) LCLocationSessions = [NSMutableDictionary new];
     path = path.stringByStandardizingPath.stringByResolvingSymlinksInPath;
-    LCLocationSession *session = sessions[path];
+    LCLocationSession *session = LCLocationSessions[path];
     if (!session) {
         session = [LCLocationSession new];
         session.bundlePath = path; session.title = title; session.identifier = NSUUID.UUID.UUIDString;
@@ -56,10 +57,26 @@ NSString *LCLocationLocalized(NSString *key) {
         });
         [NSNotificationCenter.defaultCenter addObserver:session selector:@selector(stopMoving) name:UIApplicationWillResignActiveNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:session selector:@selector(refresh) name:UIApplicationDidBecomeActiveNotification object:nil];
-        sessions[path] = session;
+        LCLocationSessions[path] = session;
         [session refresh];
     }
     return session;
+}
++ (void)invalidateSessionForPath:(NSString *)path {
+    NSAssert(NSThread.isMainThread, @"Location sessions use the main thread");
+    if (!path.length || !LCLocationSessions) return;
+    NSString *standardized = path.stringByStandardizingPath;
+    NSString *resolved = standardized.stringByResolvingSymlinksInPath;
+    LCLocationSession *session = LCLocationSessions[resolved] ?: LCLocationSessions[standardized];
+    if (!session) return;
+    [session stopMoving];
+    [LCLocationUI hideControlsForSession:session];
+    if (session.token != NOTIFY_TOKEN_INVALID) {
+        notify_cancel(session.token);
+        session.token = NOTIFY_TOKEN_INVALID;
+    }
+    [NSNotificationCenter.defaultCenter removeObserver:session];
+    [LCLocationSessions removeObjectForKey:session.bundlePath];
 }
 - (NSString *)infoPath { return [self.bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"]; }
 - (NSString *)livePath { return [self.bundlePath stringByAppendingPathComponent:@".lc-location-live.plist"]; }

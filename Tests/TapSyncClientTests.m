@@ -507,4 +507,29 @@
     [self.client observeEvent:event];
     XCTAssertEqual(self.host.input.count, notifications);
 }
+- (void)testCancelledNonTapReturnGestureDoesNotLeakStaleBeganAtIntoNextTap {
+    self.client.source = YES;
+    self.client.suspended = YES;
+    self.client.syncReturnGesture = YES;
+    self.client.mode = LCTapSyncModeTapsOnly;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    LCTestInputTouch *longPress = self.touch;
+    NSTimeInterval firstBegan = now - 0.5;
+    longPress.testTimestamp = firstBegan;
+    [self observe:longPress phase:UITouchPhaseBegan];
+    LCTapSyncReturnGesture *stale = self.client.returnGesture;
+    XCTAssertNotNil(stale);
+    longPress.testTimestamp = firstBegan + 0.4;
+    [self observe:longPress phase:UITouchPhaseEnded];
+    XCTAssertEqual(self.client.returnGesture.packets.count, 0u);
+
+    LCTestInputTouch *tap = self.touch;
+    tap.testTimestamp = firstBegan + 0.45;
+    [self observe:tap phase:UITouchPhaseBegan];
+    XCTAssertNotEqual(self.client.returnGesture, stale);
+    XCTAssertEqualWithAccuracy(self.client.returnGesture.beganAt, tap.testTimestamp, 1e-6);
+    tap.testTimestamp += 0.03;
+    [self observe:tap phase:UITouchPhaseEnded];
+    XCTAssertEqual(self.client.returnGesture.packets.count, 1u);
+}
 @end

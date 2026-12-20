@@ -217,7 +217,7 @@ final class AltStoreSourcesViewModel: ObservableObject {
             guard let sourceIndex = sources.firstIndex(where: { $0.url == url }) else {
                 return
             }
-            if let previousData, previousData == data {
+            if let previousData, previousData == data, sources[sourceIndex].source != nil {
                 sources[sourceIndex].isLoading = false
                 return
             }

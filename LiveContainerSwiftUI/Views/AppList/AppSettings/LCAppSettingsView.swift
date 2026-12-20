@@ -666,6 +666,7 @@ struct LCAppSettingsView: View {
         
         do {
             try LCPath.ensureAppGroupPaths()
+            let oldBundlePath = URL(fileURLWithPath: appInfo.bundlePath()).resolvingSymlinksInPath().path
 
             var moves: [(URL, URL)] = [];
             moves.append((
@@ -708,6 +709,7 @@ struct LCAppSettingsView: View {
             }
             
             appInfo.setBundlePath(LCPath.lcGroupBundlePath.appendingPathComponent(appInfo.relativeBundlePath).path)
+            await MainActor.run { LCLocationSession.invalidate(path: oldBundlePath) }
             appInfo.isShared = true
             model.uiIsShared = true
         } catch {
@@ -731,6 +733,7 @@ struct LCAppSettingsView: View {
         }
         
         do {
+            let oldBundlePath = URL(fileURLWithPath: appInfo.bundlePath()).resolvingSymlinksInPath().path
             var moves: [(URL, URL)] = [];
             moves.append((
                 URL(fileURLWithPath: appInfo.bundlePath()),
@@ -766,6 +769,7 @@ struct LCAppSettingsView: View {
             }
             
             appInfo.setBundlePath(LCPath.bundlePath.appendingPathComponent(appInfo.relativeBundlePath).path)
+            await MainActor.run { LCLocationSession.invalidate(path: oldBundlePath) }
             appInfo.isShared = false
             model.uiIsShared = false
             for container in model.uiContainers {

@@ -17,6 +17,7 @@ FOUNDATION_EXPORT NSString *LCLocationLocalized(NSString *key);
 @property(nonatomic, readonly) BOOL quickControlEnabled;
 @property(nonatomic, readonly, nullable) NSString *error;
 + (instancetype)sessionForPath:(NSString *)path title:(NSString *)title NS_SWIFT_NAME(session(path:title:));
++ (void)invalidateSessionForPath:(NSString *)path NS_SWIFT_NAME(invalidate(path:));
 - (void)refresh;
 - (BOOL)selectPoint:(NSDictionary *)point enabled:(BOOL)enabled NS_SWIFT_NAME(select(point:enabled:));
 - (BOOL)setLocationEnabled:(BOOL)enabled NS_SWIFT_NAME(setEnabled(_:));

@@ -107,4 +107,15 @@
     flock(descriptor, LOCK_UN); close(descriptor);
     [self.session refresh]; XCTAssertNotEqualObjects(self.session.settings[@"latitude"], @40);
 }
+- (void)testInvalidateEvictsCachedSessionAndStopsMovement {
+    LCLocationSession *cached = [LCLocationSession sessionForPath:self.path title:@"Test"];
+    XCTAssertTrue([cached selectPoint:[self point:22] enabled:YES]);
+    [cached moveEast:1 north:0 speed:6];
+    XCTAssertTrue(cached.moving);
+    [LCLocationSession invalidateSessionForPath:self.path];
+    XCTAssertFalse(cached.moving);
+    LCLocationSession *replacement = [LCLocationSession sessionForPath:self.path title:@"Test"];
+    XCTAssertNotEqual(replacement, cached);
+    [LCLocationSession invalidateSessionForPath:self.path];
+}
 @end

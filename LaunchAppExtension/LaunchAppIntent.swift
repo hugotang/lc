@@ -110,7 +110,15 @@ struct LaunchAppIntent: AppIntent {
 
         if LCIsWorkspaceRestoreURL(launchURL, normalizedLaunchScheme) {
             // Restore in the requested host, without selecting a guest or another LC.
-            try await openURL(launchOptions: ["url": launchURL])
+            var restoreURL = launchURL
+            if let preferredScheme,
+               var restoreComponents = URLComponents(url: launchURL, resolvingAgainstBaseURL: false) {
+                restoreComponents.scheme = preferredScheme
+                if let normalized = restoreComponents.url {
+                    restoreURL = normalized
+                }
+            }
+            try await openURL(launchOptions: ["url": restoreURL])
             return .result()
         }
 

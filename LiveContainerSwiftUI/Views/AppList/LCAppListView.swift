@@ -118,8 +118,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
 
     private var filterMetadataChanges: AnyPublisher<Void, Never> {
-        Publishers.MergeMany((sharedModel.apps + sharedModel.hiddenApps).map { $0.objectWillChange.eraseToAnyPublisher() })
-            .receive(on: DispatchQueue.main).eraseToAnyPublisher()
+        Publishers.MergeMany((sharedModel.apps + sharedModel.hiddenApps).map { app in
+            Publishers.CombineLatest3(app.$uiIsShared, app.$uiIsJITNeeded, app.$uiIs32bit)
+                .dropFirst()
+                .removeDuplicates { $0 == $1 }
+                .map { _ in () }
+                .eraseToAnyPublisher()
+        })
+        .receive(on: DispatchQueue.main)
+        .eraseToAnyPublisher()
     }
     
     init() {

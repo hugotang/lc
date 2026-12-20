@@ -1,5 +1,6 @@
 #import "TapSyncWindow.h"
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #include <string.h>
 
@@ -13,10 +14,12 @@ static BOOL LCTapSyncIsWindowInfrastructureGesture(UIGestureRecognizer *gesture,
     id targets = object_getIvar(gesture, targetsIvar);
     if (![targets isKindOfClass:NSArray.class] || [targets count] != 1) return NO;
     id targetAction = [targets firstObject];
-    Ivar targetIvar = class_getInstanceVariable([targetAction class], "_target");
+    // Read weak _target through its getter instead of object_getIvar (unsupported on __weak ivars).
+    id target = [targetAction respondsToSelector:@selector(target)]
+        ? ((id (*)(id, SEL))objc_msgSend)(targetAction, @selector(target))
+        : nil;
     Ivar actionIvar = class_getInstanceVariable([targetAction class], "_action");
-    if (!targetIvar || !actionIvar || ivar_getTypeEncoding(targetIvar)[0] != '@' ||
-        strcmp(ivar_getTypeEncoding(actionIvar), @encode(SEL)) != 0 || object_getIvar(targetAction, targetIvar) != window) return NO;
+    if (!actionIvar || strcmp(ivar_getTypeEncoding(actionIvar), @encode(SEL)) != 0 || target != window) return NO;
     SEL action = NULL;
     memcpy(&action, (const char *)(__bridge const void *)targetAction + ivar_getOffset(actionIvar), sizeof(action));
     return action == NSSelectorFromString(@"_keyboardDismissalGestureRecognized:");

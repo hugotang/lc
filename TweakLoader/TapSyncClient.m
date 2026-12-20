@@ -463,7 +463,7 @@ static LCTapSyncClient *tapSyncClient;
         newBegin = YES;
         beganAt = MAX(beganAt, touch.timestamp);
     }
-    if (hadReturnGesture && !self.inputState.hasPhysicalTouches && newBegin && self.returnGesture.packets.count) {
+    if (hadReturnGesture && !self.inputState.hasPhysicalTouches && newBegin) {
         [self discardReturnGesture];
         [self discardCapture];
     }
