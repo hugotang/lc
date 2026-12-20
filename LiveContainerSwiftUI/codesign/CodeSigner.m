@@ -10,6 +10,7 @@
 #import "SecCodeSigner.h"
 #import "SecStaticCode.h"
 #import "LiveContainerSwiftUI-Swift.h"
+#import "LCMachOUtils.h"
 #import <libkern/OSByteOrder.h>
 #import <mach-o/fat.h>
 #import <mach-o/loader.h>
@@ -32,10 +33,10 @@ static void installAppleDevelopmentIntermediate(void) {
     dispatch_once(&onceToken, ^{
         id intermediate;
 
-        CFDataRef data = (__bridge CFDataRef)(CFBridgingRelease(CFDataCreateWithBytesNoCopy(NULL, Apple_Worldwide_Developer_Relations_Certification_Authority_G3, sizeof(Apple_Worldwide_Developer_Relations_Certification_Authority_G3), kCFAllocatorNull)));
+        CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, Apple_Worldwide_Developer_Relations_Certification_Authority_G3, sizeof(Apple_Worldwide_Developer_Relations_Certification_Authority_G3), kCFAllocatorNull);
 
         intermediate = CFBridgingRelease(SecCertificateCreateWithData(NULL, data));
-
+        CFRelease(data);
         if (intermediate) {
             NSDictionary *query = @{
                 (__bridge id)kSecClass: (__bridge id)kSecClassCertificate,
@@ -76,11 +77,29 @@ static BOOL isMachOExecutable(NSURL *url) {
 
     struct mach_header_64 header;
     size_t len = fread(&header, 1, sizeof(header), file);
-    fclose(file);
-
-    if (len >= sizeof(uint32_t) && header.magic == FAT_CIGAM) {
-        return true;
+    if (len >= sizeof(struct fat_header) && header.magic == FAT_CIGAM) {
+        // Java .class files also start with 0xCAFEBABE; verify the fat header
+        // has a valid table and contains an arm64 slice before treating it as Mach-O.
+        struct fat_header fat;
+        memcpy(&fat, &header, sizeof(fat));
+        uint32_t count = OSSwapInt32(fat.nfat_arch);
+        BOOL hasArm64 = NO;
+        if (count > 0 && count <= 16 && fseek(file, sizeof(struct fat_header), SEEK_SET) == 0) {
+            for (uint32_t i = 0; i < count; i++) {
+                struct fat_arch arch;
+                if (fread(&arch, 1, sizeof(arch), file) != sizeof(arch)) {
+                    hasArm64 = NO;
+                    break;
+                }
+                if ((cpu_type_t)OSSwapInt32(arch.cputype) == CPU_TYPE_ARM64) {
+                    hasArm64 = YES;
+                }
+            }
+        }
+        fclose(file);
+        return hasArm64;
     }
+    fclose(file);
     // thin 64-bit Mach-O for the CPU only: GPU binaries such as Metal archives (cputype applegpu, 0x01000013) are data, not code, and have no room for a code signature
     return len == sizeof(header) && header.magic == MH_MAGIC_64 && header.cputype == CPU_TYPE_ARM64;
 
@@ -130,13 +149,40 @@ static NSError *applySignature(NSURL *url, NSDictionary *parameters) {
     status = SecCodeSignerAddSignatureWithErrors(signer, code, kSecCSDefaultFlags, &signingError);
     if(status == errSecInternalComponent && !appleG3Installed) {
         installAppleDevelopmentIntermediate();
-        signingError = NULL;
+        if (signingError) {
+            CFRelease(signingError);
+            signingError = NULL;
+        }
         status = SecCodeSignerAddSignatureWithErrors(signer, code, kSecCSDefaultFlags, &signingError);
     }
     NSError *error = CFBridgingRelease(signingError);
     CFRelease(code);
     CFRelease(signer);
     return status == errSecSuccess ? nil : (error ?: securityError(status, @"Could not sign the executable"));
+}
+
+static void fixMachO(NSURL *file) {
+    LCParseMachO(file.fileSystemRepresentation, NO, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr, uint64_t sliceSize) {
+        uint64_t headerSize = header->magic == MH_MAGIC ? sizeof(struct mach_header) : sizeof(struct mach_header_64);
+        if (sliceSize < headerSize) return;
+        uint64_t offset = headerSize;
+        for (uint32_t i = 0; i < header->ncmds; i++) {
+            if (offset + sizeof(struct load_command) > sliceSize) break;
+            struct load_command *command = (struct load_command *)((uint8_t *)header + offset);
+            if (command->cmdsize < sizeof(struct load_command) || offset + command->cmdsize > sliceSize) break;
+            if (command->cmd == LC_CODE_SIGNATURE && command->cmdsize >= sizeof(struct linkedit_data_command)) {
+                // fix #1794, malformed mach-o file, LC_CODE_SIGNATURE does not point to end of file
+                // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/include/security_codesigning/codesign_alloc.cpp#L244
+                struct linkedit_data_command *csCmd = (struct linkedit_data_command *)command;
+                uint64_t end = (uint64_t)csCmd->dataoff + csCmd->datasize;
+                if (csCmd->dataoff <= sliceSize && (end + 7 < sliceSize || end > sliceSize)) {
+                    csCmd->datasize = (uint32_t)(sliceSize - csCmd->dataoff);
+                }
+            }
+
+            offset += command->cmdsize;
+        }
+    });
 }
 
 static NSError *signFile(NSURL *url, NSDictionary *parameters) {
@@ -149,6 +195,7 @@ static NSError *signFile(NSURL *url, NSDictionary *parameters) {
     // Replace the original with a newly signed inode so the kernel discards its cached signature.
     NSURL *copy = [directory URLByAppendingPathComponent:url.lastPathComponent isDirectory:NO];
     if ([fm copyItemAtURL:url toURL:copy error:&error]) {
+        fixMachO(copy);
         error = applySignature(copy, parameters);
         if (!error && rename(copy.fileSystemRepresentation, url.fileSystemRepresentation) != 0) {
             error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
@@ -262,9 +309,10 @@ static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password,
 }
 
 - (BOOL)checkValidityWithError:(NSError **)error {
-    CFDataRef data = (__bridge CFDataRef)(CFBridgingRelease(CFDataCreateWithBytesNoCopy(NULL, Apple_Worldwide_Developer_Relations_Certification_Authority_G3, sizeof(Apple_Worldwide_Developer_Relations_Certification_Authority_G3), kCFAllocatorNull)));
+    CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, Apple_Worldwide_Developer_Relations_Certification_Authority_G3, sizeof(Apple_Worldwide_Developer_Relations_Certification_Authority_G3), kCFAllocatorNull);
 
     id intermediate = CFBridgingRelease(SecCertificateCreateWithData(NULL, data));
+    CFRelease(data);
 
     NSArray *certificates = intermediate ? @[_certificate, intermediate] : @[_certificate];
     id basicPolicy = CFBridgingRelease(SecPolicyCreateBasicX509());

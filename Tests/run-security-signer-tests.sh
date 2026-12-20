@@ -77,12 +77,14 @@ import pathlib, plistlib, struct, sys
 fixtures, root = map(pathlib.Path, sys.argv[1:])
 # Metal archives also have MH_MAGIC_64, but must not be signed as CPU executables.
 (fixtures/'Guest.app/default.metallib').write_bytes(struct.pack('<8I', 0xfeedfacf, 0x01000013, 0, 0, 0, 0, 0, 0))
+# Java .class files share the 0xCAFEBABE magic with FAT_CIGAM, but must not be treated as Mach-O.
+(fixtures/'Guest.app/Sample.class').write_bytes(struct.pack('>IHH', 0xcafebabe, 0, 52) + b'\x00' * 16)
 app = root/'SignerTests.app/Contents'
 (app/'MacOS').mkdir(parents=True)
 (app/'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier':'com.livecontainer.tests.signer', 'CFBundleExecutable':'SignerTests', 'CFBundlePackageType':'APPL'}))
 PY
 xcrun clang -fobjc-arc -fmodules -Wall -Wextra -Wno-unused-parameter \
-    -I "$test_root" -framework Foundation -framework Security \
+    -I "$test_root" -I "$repo_root/LiveContainer" -framework Foundation -framework Security \
     "$repo_root/Tests/SecuritySignerTests.m" -L "$test_root" -lSignerParser -lSwiftASN1 \
     -Wl,-rpath,"$test_root" -o "$test_root/SignerTests.app/Contents/MacOS/SignerTests"
 "$test_root/SignerTests.app/Contents/MacOS/SignerTests" "$fixtures"

@@ -1,6 +1,65 @@
 #import "../LiveContainerSwiftUI/codesign/CodeSigner.m"
 #include <assert.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <unistd.h>
+
+NSString *LCParseMachO(const char *path, bool readOnly, LCParseMachOCallback callback) {
+    int fd = open(path, readOnly ? O_RDONLY : O_RDWR, (mode_t)(readOnly ? 0400 : 0600));
+    if (fd < 0) return [NSString stringWithFormat:@"Failed to open %s: %s", path, strerror(errno)];
+    struct stat s;
+    if (fstat(fd, &s) != 0 || s.st_size < (off_t)sizeof(uint32_t)) {
+        close(fd);
+        return [NSString stringWithFormat:@"Failed to stat %s: %s", path, strerror(errno)];
+    }
+    void *map = mmap(NULL, s.st_size, readOnly ? PROT_READ : (PROT_READ | PROT_WRITE),
+                     readOnly ? MAP_PRIVATE : MAP_SHARED, fd, 0);
+    if (map == MAP_FAILED) {
+        close(fd);
+        return [NSString stringWithFormat:@"Failed to map %s: %s", path, strerror(errno)];
+    }
+    uint64_t fileSize = (uint64_t)s.st_size;
+    uint32_t magic = *(uint32_t *)map;
+    if (magic == FAT_CIGAM) {
+        if (fileSize < sizeof(struct fat_header)) {
+            munmap(map, s.st_size);
+            close(fd);
+            return @"Not a Mach-O file";
+        }
+        struct fat_header *header = (struct fat_header *)map;
+        uint32_t nfat = OSSwapInt32(header->nfat_arch);
+        if ((uint64_t)nfat > (fileSize - sizeof(struct fat_header)) / sizeof(struct fat_arch)) {
+            munmap(map, s.st_size);
+            close(fd);
+            return @"Not a Mach-O file";
+        }
+        struct fat_arch *arch = (struct fat_arch *)((uint8_t *)map + sizeof(struct fat_header));
+        for (uint32_t i = 0; i < nfat; i++) {
+            int cputype = OSSwapInt32(arch->cputype);
+            uint64_t sliceOffset = OSSwapInt32(arch->offset);
+            uint64_t sliceSize = OSSwapInt32(arch->size);
+            if ((cputype == CPU_TYPE_ARM64 || cputype == CPU_TYPE_ARM) &&
+                sliceOffset <= fileSize && sliceSize <= fileSize - sliceOffset &&
+                sliceSize >= sizeof(struct mach_header)) {
+                callback(path, (struct mach_header_64 *)((uint8_t *)map + sliceOffset),
+                         fd, map, sliceSize);
+            }
+            arch++;
+        }
+    } else if (magic == MH_MAGIC_64 || magic == MH_MAGIC) {
+        callback(path, (struct mach_header_64 *)map, fd, map, fileSize);
+    } else {
+        munmap(map, s.st_size);
+        close(fd);
+        return @"Not a Mach-O file";
+    }
+    if (!readOnly) msync(map, s.st_size, MS_SYNC);
+    munmap(map, s.st_size);
+    close(fd);
+    return nil;
+}
 
 static NSURL *fixtures;
 
@@ -99,12 +158,15 @@ static void testSigning(void) {
     NSURL *helper = [bundle URLByAppendingPathComponent:@"PlugIns/Helper.appex/Helper"];
     NSURL *library = [bundle URLByAppendingPathComponent:@"Frameworks/Tweak.dylib"];
     NSURL *metal = [bundle URLByAppendingPathComponent:@"default.metallib"];
+    NSURL *javaClass = [bundle URLByAppendingPathComponent:@"Sample.class"];
     NSData *metalBefore = [NSData dataWithContentsOfURL:metal];
+    NSData *javaClassBefore = [NSData dataWithContentsOfURL:javaClass];
     NSError *error = nil;
     NSArray<NSURL *> *files = nestedMachOFiles(bundle, &error);
     assert(!error && files.count == 3);
     assert([files.firstObject.lastPathComponent isEqual:@"Helper"]);
     assert(!isMachOExecutable(metal));
+    assert(!isMachOExecutable(javaClass));
 
     struct stat before, after;
     assert(stat(main.fileSystemRepresentation, &before) == 0);
@@ -112,6 +174,7 @@ static void testSigning(void) {
     assert(stat(main.fileSystemRepresentation, &after) == 0 && before.st_ino != after.st_ino);
     for (NSURL *file in files) checkSignature(file);
     assert([metalBefore isEqual:[NSData dataWithContentsOfURL:metal]]);
+    assert([javaClassBefore isEqual:[NSData dataWithContentsOfURL:javaClass]]);
 
     // Standalone tweak signing also uses a fresh inode.
     waitForSigning(nil, @[library], fixtureData(@"rsa-legacy.p12"), YES);
@@ -119,6 +182,30 @@ static void testSigning(void) {
     NSData *mainBefore = [NSData dataWithContentsOfURL:main];
     waitForSigning(nil, @[main], [@"bad identity" dataUsingEncoding:NSUTF8StringEncoding], NO);
     assert([mainBefore isEqual:[NSData dataWithContentsOfURL:main]]);
+
+    // Malformed LC_CODE_SIGNATURE (datasize stopping early) is repaired on the
+    // copied inode before signing and remains untouched when signing is rejected.
+    NSURL *malformed = fixture(@"malformed.dylib");
+    assert([NSFileManager.defaultManager copyItemAtURL:library toURL:malformed error:&error] && !error);
+    __block BOOL corrupted = NO;
+    assert(!LCParseMachO(malformed.fileSystemRepresentation, false, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr, uint64_t sliceSize) {
+        struct load_command *command = (struct load_command *)((uint8_t *)header + sizeof(struct mach_header_64));
+        for (uint32_t i = 0; i < header->ncmds; i++) {
+            if (command->cmd == LC_CODE_SIGNATURE) {
+                struct linkedit_data_command *csCmd = (struct linkedit_data_command *)command;
+                assert(csCmd->datasize > 32 && (uint64_t)csCmd->dataoff + csCmd->datasize <= sliceSize);
+                csCmd->datasize -= 32;
+                corrupted = YES;
+            }
+            command = (struct load_command *)((uint8_t *)command + command->cmdsize);
+        }
+    }));
+    assert(corrupted);
+    NSData *malformedBefore = [NSData dataWithContentsOfURL:malformed];
+    waitForSigning(nil, @[malformed], [@"bad identity" dataUsingEncoding:NSUTF8StringEncoding], NO);
+    assert([malformedBefore isEqual:[NSData dataWithContentsOfURL:malformed]]);
+    waitForSigning(nil, @[malformed], fixtureData(@"rsa-modern.p12"), YES);
+    checkSignature(malformed);
 
     // A missing file must fail the whole request without creating that file.
     // Security.framework can sign non-Mach-O data on macOS, so a text file is

@@ -109,7 +109,7 @@ void LCPatchAddRPath(const char *path, struct mach_header_64 *header) {
     insertRPathCommand("@loader_path", header);
 }
 
-int LCPatchExecSlice(const char *path, struct mach_header_64 *header, bool doInject) {
+int LCPatchExecSlice(const char *path, struct mach_header_64 *header, uint64_t sliceSize, bool doInject) {
     uint8_t *imageHeaderPtr = (uint8_t*)header + sizeof(struct mach_header_64);
     int ans = 0;
     // Literally convert an executable to a dylib
@@ -240,33 +240,60 @@ int LCPatchExecSlice(const char *path, struct mach_header_64 *header, bool doInj
 }
 
 NSString *LCParseMachO(const char *path, bool readOnly, LCParseMachOCallback callback) {
-    int fd = open(path, readOnly ? O_RDONLY : O_RDWR, (mode_t)readOnly ? 0400 : 0600);
+    int fd = open(path, readOnly ? O_RDONLY : O_RDWR, (mode_t)(readOnly ? 0400 : 0600));
+    if (fd < 0) {
+        return [NSString stringWithFormat:@"Failed to open %s: %s", path, strerror(errno)];
+    }
     struct stat s;
-    fstat(fd, &s);
+    if (fstat(fd, &s) != 0 || s.st_size < (off_t)sizeof(uint32_t)) {
+        close(fd);
+        return [NSString stringWithFormat:@"Failed to stat %s: %s", path, strerror(errno)];
+    }
     void *map = mmap(NULL, s.st_size, readOnly ? PROT_READ : (PROT_READ | PROT_WRITE), readOnly ? MAP_PRIVATE : MAP_SHARED, fd, 0);
     if (map == MAP_FAILED) {
+        close(fd);
         return [NSString stringWithFormat:@"Failed to map %s: %s", path, strerror(errno)];
     }
 
+    uint64_t fileSize = (uint64_t)s.st_size;
     uint32_t magic = *(uint32_t *)map;
     if (magic == FAT_CIGAM) {
+        if (fileSize < sizeof(struct fat_header)) {
+            munmap(map, s.st_size);
+            close(fd);
+            return @"Not a Mach-O file";
+        }
         // Find compatible slice
         struct fat_header *header = (struct fat_header *)map;
+        uint32_t nfat = OSSwapInt32(header->nfat_arch);
+        if ((uint64_t)nfat > (fileSize - sizeof(struct fat_header)) / sizeof(struct fat_arch)) {
+            munmap(map, s.st_size);
+            close(fd);
+            return @"Not a Mach-O file";
+        }
         struct fat_arch *arch = (struct fat_arch *)(map + sizeof(struct fat_header));
-        for (int i = 0; i < OSSwapInt32(header->nfat_arch); i++) {
+        for (uint32_t i = 0; i < nfat; i++) {
             int cputype = OSSwapInt32(arch->cputype);
-            if (cputype == CPU_TYPE_ARM64 || cputype == CPU_TYPE_ARM) {
-                callback(path, (struct mach_header_64 *)(map + OSSwapInt32(arch->offset)), fd, map);
+            uint64_t sliceOffset = OSSwapInt32(arch->offset);
+            uint64_t sliceSize = OSSwapInt32(arch->size);
+            if ((cputype == CPU_TYPE_ARM64 || cputype == CPU_TYPE_ARM) &&
+                sliceOffset <= fileSize && sliceSize <= fileSize - sliceOffset &&
+                sliceSize >= sizeof(struct mach_header)) {
+                callback(path, (struct mach_header_64 *)(map + sliceOffset), fd, map, sliceSize);
             }
             arch = (struct fat_arch *)((void *)arch + sizeof(struct fat_arch));
         }
     } else if (magic == MH_MAGIC_64 || magic == MH_MAGIC) {
-        callback(path, (struct mach_header_64 *)map, fd, map);
+        callback(path, (struct mach_header_64 *)map, fd, map, fileSize);
     } else {
+        munmap(map, s.st_size);
+        close(fd);
         return @"Not a Mach-O file";
     }
 
-    msync(map, s.st_size, MS_SYNC);
+    if (!readOnly) {
+        msync(map, s.st_size, MS_SYNC);
+    }
     munmap(map, s.st_size);
     close(fd);
     return nil;
@@ -379,7 +406,7 @@ uint64_t LCFindSymbolOffset(const char *basePath, const char *symbol) {
     snprintf(path, sizeof(path), "%s%s", rootPath, basePath);
 #endif
     __block uint64_t offset = 0;
-    LCParseMachO(path, true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr) {
+    LCParseMachO(path, true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr, uint64_t size) {
         if(header->cputype != CPU_TYPE_ARM64) return;
         void *result = litehook_find_symbol_file(header, symbol);
         if(result) {
@@ -417,7 +444,7 @@ void *getDyldBase(void) {
     static void *dyldSimBase = NULL;
     if(!dyldSimBase) {
         __block size_t textSize = 0;
-        LCParseMachO("/usr/lib/dyld", true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr) {
+        LCParseMachO("/usr/lib/dyld", true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr, uint64_t size) {
             if(header->cputype != CPU_TYPE_ARM64) return;
             getsegmentdata(header, SEG_TEXT, &textSize);
         });
@@ -525,7 +552,7 @@ NSString* getEntitlementXML(struct mach_header_64* header, void** entitlementXML
 bool checkCodeSignature(const char* path) {
     __block bool checked = false;
     __block bool ans = false;
-    LCParseMachO(path, true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr) {
+    LCParseMachO(path, true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr, uint64_t size) {
         if(checked || header->cputype != CPU_TYPE_ARM64) {
             return;
         }
@@ -568,7 +595,7 @@ bool checkCodeSignature(const char* path) {
 NSString* getExecutableEntitlementXML(NSString* path) {
     __block NSString* ans = @"Failed to find main executable?";
     // it seems the debug build messes the code signature region up, so we search the executable file on the disk instead.
-    LCParseMachO(path.UTF8String, true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr) {
+    LCParseMachO(path.UTF8String, true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr, uint64_t size) {
         ans = getEntitlementXML(header, 0);
     });
     return ans;
