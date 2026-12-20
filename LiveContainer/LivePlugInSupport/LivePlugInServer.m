@@ -145,6 +145,20 @@ static void LCAcceptPlugInPeer(xpc_connection_t peer) {
     return failure == nil;
 }
 
++ (LCLivePlugIn *)activeProcessForUUID:(NSUUID *)identifier {
+    if (![identifier isKindOfClass:NSUUID.class]) return nil;
+    __block LCLivePlugIn *active;
+    LCWithPlugInState(^{
+        LCLivePlugIn *process = launches[identifier];
+        // Only treat a bound, already-configured helper as reusable; an
+        // in-flight startup must still reject duplicate UUIDs.
+        if (process && !process.finished && process->_pid > 0 && process.connection && !process.configurationData) {
+            active = process;
+        }
+    });
+    return active;
+}
+
 + (void)resolvePendingRequests {
     LCWithPlugInState(^{
         for (NSNumber *pid in pendingRequests.allKeys) {

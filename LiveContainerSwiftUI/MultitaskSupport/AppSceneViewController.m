@@ -28,7 +28,7 @@ static NSUUID *LCWindowGeometryClipboardRequest;
 @end
 
 @interface AppSceneViewController()
-@property(nonatomic) UIWindowScene *hostScene;
+@property(nonatomic, weak) UIWindowScene *hostScene;
 @property(nonatomic) NSString *sceneID;
 @property(nonatomic) NSExtension* extension;
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
@@ -39,6 +39,8 @@ static NSUUID *LCWindowGeometryClipboardRequest;
 @property(nonatomic) LCWindowHostingGeometryUpdate *hostingGeometryUpdate;
 @property(nonatomic) CGSize initialLogicalWindowSize;
 @property(nonatomic, readwrite) CGSize windowAspectRatio;
+@property(nonatomic, copy) void (^pendingSettingsBlock)(UIMutableApplicationSceneSettings *settings);
+- (void)unregisterSettingsDiffAction;
 @end
 
 @implementation AppSceneViewController
@@ -360,8 +362,20 @@ static NSUUID *LCWindowGeometryClipboardRequest;
     self.contentView.layer.anchorPoint = CGPointMake(0, 0);
     self.contentView.layer.position = CGPointMake(0, 0);
     [self.hostingGeometryUpdate requestUpdate];
-    
-    [self.view.window.windowScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
+
+    [self unregisterSettingsDiffAction];
+    UIWindowScene *hostScene = self.view.window.windowScene;
+    if (hostScene && self.sceneID) {
+        self.hostScene = hostScene;
+        [hostScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
+    }
+}
+
+- (void)unregisterSettingsDiffAction {
+    if (self.sceneID && self.hostScene) {
+        [self.hostScene _unregisterSettingsDiffActionArrayForKey:self.sceneID];
+        self.hostScene = nil;
+    }
 }
 
 - (void)terminate {
@@ -403,20 +417,28 @@ static NSUUID *LCWindowGeometryClipboardRequest;
     // Applying a saved scale here would divide the host guest view itself and
     // then divide it again when serializing the launch dimensions.
     if (!self.presenter || self.isAppTerminationCleanUpCalled) return;
-    __block int currentDebounceToken = ++_resizeDebounceToken;
+    if (block) {
+        self.pendingSettingsBlock = block;
+    }
+    int currentDebounceToken = ++_resizeDebounceToken;
+    __weak typeof(self) weakSelf = self;
     dispatch_block_t queueBlock = ^{
-        if(currentDebounceToken != self.resizeDebounceToken) {
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || currentDebounceToken != strongSelf.resizeDebounceToken ||
+            !strongSelf.presenter || strongSelf.isAppTerminationCleanUpCalled) {
             return;
         }
-        [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+        void (^settingsBlock)(UIMutableApplicationSceneSettings *) = strongSelf.pendingSettingsBlock;
+        strongSelf.pendingSettingsBlock = nil;
+        [strongSelf updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
             settings.deviceOrientation = UIDevice.currentDevice.orientation;
-            settings.interfaceOrientation = self.view.window.windowScene.interfaceOrientation;
-            CGRect frame = self.view.frame;
-            frame.size = self.view.bounds.size;
-            settings.frame = LCWindowContentSceneFrame(frame, self.scaleRatio,
-                self.usesHostingControllerAPI, settings.interfaceOrientation);
-            if(block) {
-                block(settings);
+            settings.interfaceOrientation = strongSelf.view.window.windowScene.interfaceOrientation;
+            CGRect frame = strongSelf.view.frame;
+            frame.size = strongSelf.view.bounds.size;
+            settings.frame = LCWindowContentSceneFrame(frame, strongSelf.scaleRatio,
+                strongSelf.usesHostingControllerAPI, settings.interfaceOrientation);
+            if (settingsBlock) {
+                settingsBlock(settings);
             }
         }];
     };
@@ -531,11 +553,13 @@ static NSUUID *LCWindowGeometryClipboardRequest;
     }
     _isAppTerminationCleanUpCalled = true;
     self.launchRequest = nil;
+    self.pendingSettingsBlock = nil;
     [self.hostingGeometryUpdate invalidate];
     [LCTapSyncCoordinator.shared unregisterScene:self];
     if (!self.didCompleteInitialization) [self completeInitializationWithError:[self startupError]];
     [PiPManager.shared stopPiPForVC:self];
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self unregisterSettingsDiffAction];
         if(self.sceneID) {
             [[PrivClass(FBSceneManager) sharedInstance] destroyScene:self.sceneID withTransitionContext:nil];
         }
@@ -582,9 +606,7 @@ static NSUUID *LCWindowGeometryClipboardRequest;
 - (void)viewDidMoveToWindow:(UIWindow *)newWindow shouldAppearOrDisappear:(BOOL)appear {
     [super viewDidMoveToWindow:newWindow shouldAppearOrDisappear:appear];
     if(!newWindow) {
-        if(self.sceneID) {
-            [self.view.window.windowScene _unregisterSettingsDiffActionArrayForKey:self.sceneID];
-        }
+        [self unregisterSettingsDiffAction];
         // SwiftUI removes a native view before asynchronous extension cleanup.
         // Keep its completion delegate until cleanup releases the session entry.
         if (!self.isNativeWindow) self.delegate = nil;

@@ -22,6 +22,7 @@
 @property(nonatomic) UIBarButtonItem *maximizeButton;
 @property(nonatomic) bool isAppTerminationRequested;
 @property(nonatomic, readwrite) BOOL isAppTerminated;
+@property(nonatomic) BOOL windowRemoved;
 @property(nonatomic, readwrite) LCWindowMinimization *windowMinimization;
 @property(nonatomic) UIEdgeInsets lastGridSafeAreaInsets;
 @property(nonatomic) id locationPreferenceObserver;
@@ -33,6 +34,7 @@
 - (instancetype)initWindowName:(NSString*)windowName bundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID rootVC:(UIViewController*)rootVC {
     self = [super initWithNibName:nil bundle:nil];
     self.view = [[UIStackView alloc] initWithFrame:self.view.frame];
+    [MultitaskDockManager.shared ensureWindowHostingViewAttachedTo:rootVC];
     [MultitaskDockManager.shared.windowHostingView addSubview:self.view];
     [rootVC addChildViewController:self];
     
@@ -205,12 +207,20 @@
     [self updateOriginalFrame];
 }
 
-- (void)dealloc {
-    if (self.locationPreferenceObserver) [NSNotificationCenter.defaultCenter removeObserver:self.locationPreferenceObserver];
+- (void)stopObservingWindowPreferences {
+    if (self.locationPreferenceObserver) {
+        [NSNotificationCenter.defaultCenter removeObserver:self.locationPreferenceObserver];
+        self.locationPreferenceObserver = nil;
+    }
     if (self.observingChromeDefaults) {
         [NSUserDefaults.lcSharedDefaults removeObserver:self forKeyPath:@"LCMultitaskBottomWindowBar"];
         [NSUserDefaults.lcSharedDefaults removeObserver:self forKeyPath:@"LCMultitaskOverlayMode"];
+        self.observingChromeDefaults = NO;
     }
+}
+
+- (void)dealloc {
+    [self stopObservingWindowPreferences];
 }
 
 - (void)updateAccountTitle {
@@ -498,18 +508,23 @@
     [MultitaskDockManager.shared.windowHostingView updateFullscreenStatusBar];
     BOOL isManual = _isAppTerminationRequested;
     if(isManual || skipTerminationScreen) {
-        
+        if (self.windowRemoved) return;
+        self.windowRemoved = YES;
+        [self stopObservingWindowPreferences];
+
         MultitaskDockManager *dock = [MultitaskDockManager shared];
         [dock removeRunningApp:self.dataUUID];
-        
+
         self.view.layer.masksToBounds = NO;
         [UIView transitionWithView:self.view duration:0.4 options:UIViewAnimationOptionTransitionCurlUp animations:^{
             self.view.hidden = YES;
             [self.view.superview setNeedsLayout];
         } completion:^(BOOL b){
+            [self willMoveToParentViewController:nil];
             [self.view removeFromSuperview];
+            [self removeFromParentViewController];
         }];
-        
+
         if(skipTerminationScreen) {
             [MultitaskRelaunchManager scheduleRelaunchIfNeededWithBundleId:self.appSceneVC.bundleId dataUUID:self.dataUUID isManualTermination:isManual];
         }
@@ -547,6 +562,7 @@
             self.pid = vc.pid;
             [self updateOriginalFrame];
             [MultitaskDockManager.shared gridLayoutDidChange];
+            [MultitaskDockManager.shared.windowHostingView updateFullscreenStatusBar];
             [self synchronizeLocationShortcut];
             if (handler) handler(@(self.pid), nil);
         }
@@ -695,7 +711,9 @@
 
     // Overlay visibility changes only chrome. Keep guest bounds, safe areas and pending input intact.
     if (!geometryChanged) return;
-    [LCTapSyncCoordinator.shared pauseForChangeToContainer:self.appSceneVC.dataUUID];
+    if (!self.isAppTerminated && !self.isAppTerminationRequested) {
+        [LCTapSyncCoordinator.shared pauseForChangeToContainer:self.appSceneVC.dataUUID];
+    }
     if (self.isMaximized) {
         if (self.isAppTerminated) {
             [self updateMaximizedFrameWithSettings:[UIMutableApplicationSceneSettings new]];

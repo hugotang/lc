@@ -45,6 +45,16 @@ enum NativeWindowStateTests {
         precondition(MultitaskManager.isUsing(container: "guest"))
         MultitaskManager.unregisterMultitaskContainer(container: "guest", request: newRequest)
         precondition(!MultitaskManager.isMultitasking())
+
+        DispatchQueue.concurrentPerform(iterations: 64) { index in
+            let container = "guest-\(index)"
+            let request = UUID()
+            MultitaskManager.registerMultitaskContainer(container: container, request: request)
+            precondition(MultitaskManager.isUsing(container: container))
+            _ = MultitaskManager.isMultitasking()
+            MultitaskManager.unregisterMultitaskContainer(container: container, request: request)
+        }
+        precondition(!MultitaskManager.isMultitasking())
         print("Native window recovery tests passed (stale callbacks, manual close, startup failures and crash loops).")
     }
 }

@@ -355,8 +355,10 @@ static void testConfigurationWithRealXPC(BOOL requestFirst) {
     resetRegistry();
     NSDictionary *configuration = @{@"bundlePath": @"/fixture/helper.appex", @"bookmarks": @[[NSData data]], @"options": @{@"enabled": @YES}};
     NSError *error;
-    LCLivePlugIn *process = [[LCLivePlugIn alloc] initWithUUID:NSUUID.UUID configuration:configuration error:&error];
+    NSUUID *identifier = NSUUID.UUID;
+    LCLivePlugIn *process = [[LCLivePlugIn alloc] initWithUUID:identifier configuration:configuration error:&error];
     assert(process && !error);
+    assert(![LCLivePlugIn activeProcessForUUID:identifier]);
     dispatch_semaphore_t receivedRequest = dispatch_semaphore_create(0);
     dispatch_semaphore_t receivedReply = dispatch_semaphore_create(0);
     dispatch_semaphore_t disconnected = dispatch_semaphore_create(0);
@@ -405,9 +407,26 @@ static void testConfigurationWithRealXPC(BOOL requestFirst) {
     assert(dispatch_semaphore_wait(receivedReply, testDeadline()) == 0);
     assert([decoded isEqual:configuration]);
     LCWithPlugInState(^{ assert(!pendingRequests.count && !pendingConnections.count && !process.configurationData); });
+    assert([LCLivePlugIn activeProcessForUUID:identifier] == process);
+
+    // A second readyPlugIns: for an already-configured helper reuses it cleanly.
+    LCTestPlugInTarget *reused = guestPlugIn(guestBundle());
+    reused.uuid = identifier;
+    nativePIDs = @[@(getpid())];
+    __block NSError *reuseError = nil;
+    __block NSUInteger reuseCallbacks = 0;
+    hook_readyPlugIns(nil, NULL, (id)@[reused], NO, @{}, @[], nil, nil, ^(NSError *err, NSArray *pids, NSArray *uuids) {
+        (void)uuids;
+        reuseError = err;
+        assert(pids.count == 1 && [pids.firstObject intValue] == getpid());
+        reuseCallbacks++;
+    });
+    assert(!reuseError && reuseCallbacks == 1);
+
     xpc_connection_cancel(client);
     assert(dispatch_semaphore_wait(disconnected, testDeadline()) == 0);
     LCWithPlugInState(^{ assert(!launches.count && process.finished); });
+    assert(![LCLivePlugIn activeProcessForUUID:identifier]);
     xpc_connection_cancel(testListener);
 }
 

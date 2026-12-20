@@ -304,6 +304,7 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     NSURLSCGuestHooksInit();
     GuestExtensionHooksInit();
 
+    BOOL hookDlopen = !isSideStore && LCSharedUtils.certificatePassword != nil;
     if (!LCSharedUtils.certificatePassword && !isSideStore) {
 #if !TARGET_OS_SIMULATOR
         if(@available(iOS 26.0 ,*))  {
@@ -312,7 +313,7 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
 #endif
         if (checkJITEnabled()) init_bypassDyldLibValidation();
     }
-    DyldHooksInit(false, true, 0);
+    DyldHooksInit(false, hookDlopen, 0);
     appMainImageIndex = _dyld_image_count();
     __block void *handle = NULL;
     void (^load)(void) = ^{

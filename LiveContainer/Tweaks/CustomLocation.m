@@ -32,17 +32,19 @@ static BOOL LCLocationIsEnabled(void) {
 // Each manager retains its proxy, but neither the delegate nor manager is
 // retained by it. Callbacks/timers stay on the manager's creation run loop.
 @interface LCLocationDelegateProxy : NSObject <CLLocationManagerDelegate>
-@property(nonatomic, weak) CLLocationManager *manager;
-@property(nonatomic, weak) id<CLLocationManagerDelegate> target;
+@property(atomic, weak) CLLocationManager *manager;
+@property(atomic, weak) id<CLLocationManagerDelegate> target;
 @property(nonatomic, strong) NSRunLoop *runLoop;
-@property(nonatomic, strong) NSTimer *timer;
-@property(nonatomic, strong) CLLocation *lastLocation;
-@property(nonatomic) BOOL updating, significant, requesting, deliveredContinuous, deniedReported;
-@property(nonatomic) NSUInteger revision;
-@property(nonatomic) BOOL simulated;
+@property(nonatomic, strong) NSLock *stateLock;
+@property(atomic, strong) NSTimer *timer;
+@property(atomic, strong) CLLocation *lastLocation;
+@property(atomic) BOOL updating, significant, requesting, deliveredContinuous, deniedReported;
+@property(atomic) NSUInteger revision;
+@property(atomic) BOOL simulated;
 - (void)schedule;
 - (void)deliver;
 - (void)refreshTimer;
+- (void)invalidateTimer;
 - (void)syncModeEnabled:(BOOL)enabled;
 @end
 
@@ -57,6 +59,12 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
 }
 
 @implementation LCLocationDelegateProxy
+- (instancetype)init {
+    if ((self = [super init])) {
+        _stateLock = [NSLock new];
+    }
+    return self;
+}
 - (void)dealloc { [_timer invalidate]; }
 - (BOOL)respondsToSelector:(SEL)selector {
     return [super respondsToSelector:selector] || [self.target respondsToSelector:selector];
@@ -83,8 +91,26 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
         free(zero);
     }
 }
+- (void)invalidateTimer {
+    if (NSRunLoop.currentRunLoop == self.runLoop) {
+        [self.stateLock lock];
+        NSTimer *timer = _timer;
+        _timer = nil;
+        [self.stateLock unlock];
+        [timer invalidate];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    CFRunLoopRef loop = self.runLoop.getCFRunLoop;
+    CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, ^{
+        [weakSelf invalidateTimer];
+    });
+    CFRunLoopWakeUp(loop);
+}
 - (void)schedule {
-    NSUInteger revision = ++self.revision;
+    [self.stateLock lock];
+    NSUInteger revision = ++_revision;
+    [self.stateLock unlock];
     __weak typeof(self) weakSelf = self;
     CFRunLoopRef loop = self.runLoop.getCFRunLoop;
     CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, ^{
@@ -98,34 +124,47 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
 - (void)refreshTimer {
     BOOL needsTimer = LCLocationIsEnabled() && self.updating && self.target && LCLocationAuthorized(self.manager) &&
         self.manager.distanceFilter <= 0;
-    if (!needsTimer) { [self.timer invalidate]; self.timer = nil; return; }
-    if (self.timer) return;
+    if (!needsTimer) { [self invalidateTimer]; return; }
+    [self.stateLock lock];
+    if (_timer) { [self.stateLock unlock]; return; }
     __weak typeof(self) weakSelf = self;
-    self.timer = [NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
+    NSTimer *timer = [NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *fired) {
         LCLocationDelegateProxy *proxy = weakSelf;
-        if (!proxy) { [timer invalidate]; return; }
+        if (!proxy) { [fired invalidate]; return; }
         [proxy deliver];
         [proxy refreshTimer];
     }];
-    self.timer.tolerance = 0.2;
-    [self.runLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
+    timer.tolerance = 0.2;
+    _timer = timer;
+    [self.stateLock unlock];
+    [self.runLoop addTimer:timer forMode:NSRunLoopCommonModes];
 }
 - (void)syncModeEnabled:(BOOL)enabled {
     CLLocationManager *manager = self.manager;
     if (!manager) return;
-    if (self.simulated != enabled) {
-        self.simulated = enabled;
-        self.lastLocation = nil;
-        self.deliveredContinuous = NO;
-        self.deniedReported = NO;
+    BOOL changed = NO;
+    BOOL wasUpdating = NO, wasRequesting = NO, wasSignificant = NO;
+    [self.stateLock lock];
+    if (_simulated != enabled) {
+        _simulated = enabled;
+        _lastLocation = nil;
+        _deliveredContinuous = NO;
+        _deniedReported = NO;
+        wasUpdating = _updating;
+        wasRequesting = _requesting;
+        wasSignificant = _significant;
+        changed = YES;
+    }
+    [self.stateLock unlock];
+    if (changed) {
         if (enabled) {
-            if (self.updating || self.requesting) LCOriginalLocationStop(manager, @selector(stopUpdatingLocation));
-            if (self.significant) LCOriginalSignificantStop(manager, @selector(stopMonitoringSignificantLocationChanges));
+            if (wasUpdating || wasRequesting) LCOriginalLocationStop(manager, @selector(stopUpdatingLocation));
+            if (wasSignificant) LCOriginalSignificantStop(manager, @selector(stopMonitoringSignificantLocationChanges));
         } else {
-            [self.timer invalidate]; self.timer = nil;
-            if (self.updating) LCOriginalLocationStart(manager, @selector(startUpdatingLocation));
-            else if (self.requesting) LCOriginalLocationRequest(manager, @selector(requestLocation));
-            if (self.significant) LCOriginalSignificantStart(manager, @selector(startMonitoringSignificantLocationChanges));
+            [self invalidateTimer];
+            if (wasUpdating) LCOriginalLocationStart(manager, @selector(startUpdatingLocation));
+            else if (wasRequesting) LCOriginalLocationRequest(manager, @selector(requestLocation));
+            if (wasSignificant) LCOriginalSignificantStart(manager, @selector(startMonitoringSignificantLocationChanges));
         }
     }
 }
@@ -138,7 +177,7 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
     CLLocationManager *manager = self.manager;
     id<CLLocationManagerDelegate> target = self.target;
     if (!enabled) return;
-    if (!manager || !target || !(self.requesting || self.updating || self.significant)) return;
+    if (!manager || !(self.requesting || self.updating || self.significant)) return;
     if (!LCLocationAuthorized(manager)) {
         self.lastLocation = nil;
         BOOL denied = manager.authorizationStatus == kCLAuthorizationStatusDenied ||
@@ -213,7 +252,17 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
 - (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {
     if (!LCLocationIsEnabled()) {
         self.requesting = NO;
-        if ([self.target respondsToSelector:_cmd]) [self.target locationManager:manager didUpdateLocations:locations];
+        id<CLLocationManagerDelegate> target = self.target;
+        if ([target respondsToSelector:_cmd]) {
+            [target locationManager:manager didUpdateLocations:locations];
+        } else if (locations.count && [target respondsToSelector:@selector(locationManager:didUpdateToLocation:fromLocation:)]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            CLLocation *latest = locations.lastObject;
+            [target locationManager:manager didUpdateToLocation:latest fromLocation:self.lastLocation];
+            self.lastLocation = latest;
+#pragma clang diagnostic pop
+        }
     }
 }
 - (void)locationManager:(CLLocationManager *)manager didUpdateToLocation:(CLLocation *)newLocation fromLocation:(CLLocation *)oldLocation {
@@ -242,7 +291,6 @@ static id LCLocationInit(id manager, SEL selector) {
         proxy.simulated = LCLocationIsEnabled();
         [LCLocationLock lock]; [LCLocationProxies addObject:proxy]; [LCLocationLock unlock];
         objc_setAssociatedObject(manager, &LCLocationProxyKey, proxy, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        LCOriginalLocationSetDelegate(manager, @selector(setDelegate:), proxy);
     }
     return manager;
 }
@@ -250,8 +298,12 @@ static void LCLocationSetDelegate(CLLocationManager *manager, SEL selector, id d
     LCLocationDelegateProxy *proxy = LCProxy(manager);
     if (!proxy) { LCOriginalLocationSetDelegate(manager, selector, delegate); return; }
     proxy.target = delegate;
-    // Core Location caches optional delegate selectors when assigning it.
-    LCOriginalLocationSetDelegate(manager, selector, proxy);
+    // Clear first so Core Location does not short-circuit on the same proxy pointer
+    // and refreshes cached optional delegate selectors (heading, regions, beacons, visits).
+    LCOriginalLocationSetDelegate(manager, selector, nil);
+    if (delegate) {
+        LCOriginalLocationSetDelegate(manager, selector, proxy);
+    }
     proxy.revision++;
     proxy.deliveredContinuous = NO;
     proxy.deniedReported = NO;
@@ -302,16 +354,18 @@ static void LCLocationStop(CLLocationManager *manager, SEL selector) {
     }
     BOOL enabled = LCLocationIsEnabled();
     [proxy syncModeEnabled:enabled];
+    [proxy.stateLock lock];
     if (selector == @selector(stopMonitoringSignificantLocationChanges)) proxy.significant = NO;
     else { proxy.updating = NO; proxy.requesting = NO; }
     proxy.revision++;
-    [proxy.timer invalidate];
-    proxy.timer = nil;
+    BOOL stillActive = proxy.updating || proxy.significant || proxy.requesting;
+    [proxy.stateLock unlock];
+    [proxy invalidateTimer];
     if (!enabled) {
         if (selector == @selector(stopUpdatingLocation)) LCOriginalLocationStop(manager, selector);
         else LCOriginalSignificantStop(manager, selector);
     }
-    if (proxy.updating || proxy.significant || proxy.requesting) [proxy schedule];
+    if (stillActive) [proxy schedule];
 }
 
 static void LCLocationDistanceFilter(CLLocationManager *manager, SEL selector, CLLocationDistance distance) {

@@ -6,6 +6,7 @@
 static BOOL LCTestServicesEnabled = YES;
 @interface LCTestLocationManager : NSObject
 @property(nonatomic, weak) id<CLLocationManagerDelegate> delegate;
+@property(nonatomic) BOOL cachedRespondsToHeading;
 @property(nonatomic) CLAuthorizationStatus authorizationStatus;
 @property(nonatomic) CLLocationDistance distanceFilter;
 @property(nonatomic, strong) CLLocation *location;
@@ -22,6 +23,12 @@ static BOOL LCTestServicesEnabled = YES;
 - (instancetype)init {
     if ((self = [super init])) { _authorizationStatus = kCLAuthorizationStatusAuthorizedWhenInUse; _distanceFilter = -1; }
     return self;
+}
+- (void)setDelegate:(id<CLLocationManagerDelegate>)delegate {
+    // Mirror Core Location's pointer-equality short-circuit and selector caching.
+    if (_delegate == delegate) return;
+    _delegate = delegate;
+    _cachedRespondsToHeading = [delegate respondsToSelector:@selector(locationManager:didUpdateHeading:)];
 }
 + (BOOL)locationServicesEnabled { return LCTestServicesEnabled; }
 - (void)requestLocation { self.originalRequests++; }
@@ -277,5 +284,22 @@ static BOOL LCTestServicesEnabled = YES;
     [self updateLatitude:22 enabled:YES speed:0 timestamp:0];
     XCTAssertEqual(self.receiver.error.code, kCLErrorDenied);
     XCTAssertEqual(self.receiver.locations.count, 0u); XCTAssertNil(self.manager.location);
+}
+- (void)testOptionalSelectorCacheRefreshesAndLegacyRealUpdatesForwardAndPollingWithoutDelegateWorks {
+    XCTAssertTrue(self.manager.cachedRespondsToHeading);
+    LCTestLegacyLocationDelegate *legacy = [LCTestLegacyLocationDelegate new];
+    self.manager.delegate = legacy;
+    XCTAssertFalse(self.manager.cachedRespondsToHeading);
+    [self updateLatitude:22 enabled:NO speed:0 timestamp:0];
+    CLLocation *real = [[CLLocation alloc] initWithLatitude:1 longitude:2];
+    [self.proxy locationManager:(id)self.manager didUpdateLocations:@[real]];
+    XCTAssertEqual(legacy.updates, 1u);
+
+    self.manager.delegate = nil;
+    XCTAssertNil(LCOriginalLocationDelegate(self.manager, @selector(delegate)));
+    [self updateLatitude:24 enabled:YES speed:0 timestamp:0];
+    [self.manager startUpdatingLocation]; [self drain];
+    XCTAssertNotNil(self.manager.location);
+    XCTAssertEqualWithAccuracy(self.manager.location.coordinate.latitude, 24, 0.000001);
 }
 @end

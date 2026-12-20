@@ -150,6 +150,21 @@ void hook_readyPlugIns(id self, SEL _cmd, NSArray<PKHostPlugIn*>* plugins, bool 
         return;
     }
 
+    LCLivePlugIn *existing = [LCLivePlugIn activeProcessForUUID:[plugin uuid]];
+    if (existing) {
+        orig_readyPlugIns(self, _cmd, plugins, synchronously, launchEnvironment, languages, persona, sandbox, ^(NSError *error, NSArray<NSNumber *> *pids, NSArray<NSUUID *> *uuids) {
+            NSNumber *pid = pids.firstObject;
+            if (!error && (![pid isKindOfClass:NSNumber.class] || pid.intValue != existing.pid)) {
+                error = LCGuestExtensionError(@"PluginKit returned an unexpected process for an active helper");
+                [existing cancelWithError:error];
+            } else if (error) {
+                [existing cancelWithError:error];
+            }
+            if (ready) ready(error, pids, uuids);
+        });
+        return;
+    }
+
     NSError *preparationError;
     NSDictionary *configuration = prepareGuestPlugInConfig(guestBundle, &preparationError);
     if (!configuration || ![LCLivePlugIn startServerWithError:&preparationError]) {

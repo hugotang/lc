@@ -49,12 +49,15 @@ mach_port_t excPort;
 void *exception_handler(void *unused);
 
 static void ensureBreakpointExceptionHandler(void) {
-    if (excPort) return;
-
-    mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &excPort);
-    mach_port_insert_right(mach_task_self(), excPort, excPort, MACH_MSG_TYPE_MAKE_SEND);
-    pthread_t thread;
-    pthread_create(&thread, NULL, exception_handler, NULL);
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        mach_port_t port = MACH_PORT_NULL;
+        mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port);
+        mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND);
+        excPort = port;
+        pthread_t thread;
+        pthread_create(&thread, NULL, exception_handler, NULL);
+    });
 }
 
 static void overwriteAppExecutableFileType(void) {
@@ -617,8 +620,11 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
     char filePath[PATH_MAX];
     if (fcntl(fd, F_GETPATH, filePath) != 0) return map;
     char newTmpPath[PATH_MAX];
-    sprintf(newTmpPath, "%s/Documents/.fd%d.dylib", getenv("LP_HOME_PATH"), fd);
-    rename(filePath, newTmpPath);
+    const char *lpHomePath = getenv("LP_HOME_PATH");
+    if (!lpHomePath) return map;
+    int written = snprintf(newTmpPath, sizeof(newTmpPath), "%s/Documents/.fd%d-%d.dylib", lpHomePath, getpid(), fd);
+    if (written < 0 || written >= (int)sizeof(newTmpPath)) return map;
+    if (rename(filePath, newTmpPath) != 0) return map;
     map = __mmap(addr, len, prot, flags, fd, offset);
     rename(newTmpPath, filePath);
     

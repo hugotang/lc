@@ -274,9 +274,21 @@ private final class LCLocationPassThroughView: UIView {
 private final class LCLocationOverlayWindow: UIWindow {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         // iPad can insert a full-window UIKit container above the root view.
-        // Gate touches by our visible controls before asking that hierarchy.
+        // Gate touches by our visible controls before asking that hierarchy,
+        // while allowing sibling overlays (e.g., UIContextMenuInteraction popups
+        // for SwiftUI Menu) presented directly in this window outside controller.view.
         if let controller = rootViewController as? LCLocationOverlayController,
            controller.presentedViewController == nil {
+            for subview in subviews.reversed()
+            where subview !== controller.view &&
+                  !subview.isDescendant(of: controller.view) &&
+                  !controller.view.isDescendant(of: subview) &&
+                  !subview.isHidden && subview.alpha > 0.01 {
+                let subPoint = subview.convert(point, from: self)
+                if let hit = subview.hitTest(subPoint, with: event) {
+                    return hit
+                }
+            }
             let local = controller.view.convert(point, from: self)
             let inButton = !controller.button.isHidden && controller.button.frame.contains(local)
             let inPanel = controller.panel?.view.frame.contains(local) == true

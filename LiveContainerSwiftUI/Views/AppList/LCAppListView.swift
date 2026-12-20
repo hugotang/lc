@@ -726,6 +726,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         var signError : String? = nil
         var signSuccess = false
         await withUnsafeContinuation({ c in
+            if let appToReplace {
+                finalNewApp.dontInjectTweakLoader = appToReplace.appInfo.dontInjectTweakLoader
+                finalNewApp.helperProcessesSupport = appToReplace.appInfo.helperProcessesSupport
+            }
             if appToReplace?.uiDontSign ?? false || LCUtils.appGroupUserDefault.bool(forKey: "LCDontSignApp") {
                 finalNewApp.dontSign = true
             }

@@ -164,6 +164,7 @@ class AppInfoProvider {
     private var lastWindowBounds = CGRect.zero
     private var lastSafeAreaInsets = UIEdgeInsets.zero
     private var geometryUpdatePending = false
+    private var visibilityGeneration: UInt64 = 0
     private var metadataSubscriptions = Set<AnyCancellable>()
 
     public struct Constants {
@@ -200,9 +201,30 @@ class AppInfoProvider {
     public var adaptiveIconSize: CGFloat { dockLayout.iconSize }
 
     public var keyWindow: UIWindow? {
-        windowHostingView.window ?? hostingController?.view.window ?? UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }?.windows.first { $0.isKeyWindow }
+        if let window = windowHostingView.window { return window }
+        if let window = hostingController?.view.window { return window }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive } ??
+            scenes.first { $0.activationState == .foregroundInactive } ??
+            scenes.first
+        return activeScene?.windows.first { $0.isKeyWindow } ?? activeScene?.windows.first
+    }
+
+    @objc(ensureWindowHostingViewAttachedTo:)
+    public func ensureWindowHostingViewAttached(to rootViewController: UIViewController? = nil) {
+        let work = {
+            let targetRoot = rootViewController ?? self.keyWindow?.rootViewController
+            guard let rootView = targetRoot?.view else { return }
+            let needsAttach = self.windowHostingView.superview == nil ||
+                (rootViewController != nil && self.windowHostingView.window !== rootView.window &&
+                 self.windowHostingView.subviews.isEmpty)
+            guard needsAttach else { return }
+            let hostContainer = rootView.subviews.first ?? rootView
+            if self.windowHostingView.superview !== hostContainer {
+                hostContainer.addSubview(self.windowHostingView)
+            }
+        }
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
     }
 
     public var safeAreaInsets: UIEdgeInsets {
@@ -225,9 +247,7 @@ class AppInfoProvider {
         super.init()
         isCollapsed = windowHostingView.automaticallyTilesWindows
         windowHostingView.dockCollapsed = isCollapsed
-        if let root = keyWindow?.rootViewController?.view {
-            (root.subviews.first ?? root).addSubview(windowHostingView)
-        }
+        ensureWindowHostingViewAttached()
         setupDockView()
         DataManager.shared.model.$isHiddenAppUnlocked
             .receive(on: DispatchQueue.main)
@@ -462,59 +482,67 @@ class AppInfoProvider {
     
     @objc public func showDock() {
         guard isDockEnabled() else { return }
-        guard !isVisible, let hostingController = hostingController else { return }
-        
-        guard let keyWindow = self.keyWindow else { return }
-        
-        DispatchQueue.main.async {
+        let work = {
+            self.ensureWindowHostingViewAttached()
+            guard !self.isVisible,
+                  let hostingController = self.hostingController,
+                  let keyWindow = self.keyWindow else { return }
             self.isVisible = true
+            self.visibilityGeneration &+= 1
             if hostingController.view.superview == nil {
                 keyWindow.addSubview(hostingController.view)
             }
+            hostingController.view.layer.removeAllAnimations()
+            hostingController.view.isUserInteractionEnabled = true
             self.hostGeometryDidChange()
             self.updateDockFrame(animated: false)
             hostingController.view.alpha = 0
             hostingController.view.transform = UIAccessibility.isReduceMotionEnabled ? .identity :
                 CGAffineTransform(scaleX: Constants.initialScale, y: Constants.initialScale)
-            
+
             UIView.animate(
                 withDuration: Constants.standardAnimationDuration,
                 delay: 0,
                 usingSpringWithDamping: Constants.showHideSpringDamping,
                 initialSpringVelocity: Constants.showHideSpringVelocity,
-                options: .curveEaseOut
+                options: [.curveEaseOut, .beginFromCurrentState]
             ) {
                 hostingController.view.alpha = 1
                 hostingController.view.transform = .identity
             }
         }
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
     }
-    
+
     @objc public func hideDock() {
-        guard isVisible, let hostingController = hostingController else { return }
-        
-        DispatchQueue.main.async {
+        let work = {
+            guard self.isVisible, let hostingController = self.hostingController else { return }
+            self.isVisible = false
+            self.visibilityGeneration &+= 1
+            let generation = self.visibilityGeneration
             self.windowHostingView.finishGridEditing()
             self.cancelDockDrag()
             self.revealControl.hide()
             self.hideGesture.detach()
             self.isDockHidden = false
             hostingController.view.isUserInteractionEnabled = false
+            hostingController.view.layer.removeAllAnimations()
             UIView.animate(
                 withDuration: Constants.standardAnimationDuration,
                 delay: 0,
                 usingSpringWithDamping: Constants.showHideSpringDamping,
                 initialSpringVelocity: Constants.showHideSpringVelocity,
-                options: .curveEaseOut
+                options: [.curveEaseOut, .beginFromCurrentState]
             ) {
                 hostingController.view.alpha = 0
                 hostingController.view.transform = UIAccessibility.isReduceMotionEnabled ? .identity :
                     CGAffineTransform(scaleX: Constants.initialScale, y: Constants.initialScale)
             } completion: { _ in
-                self.isVisible = false
+                guard self.visibilityGeneration == generation else { return }
                 hostingController.view.transform = .identity
             }
         }
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
     }
 
     // Find and bring corresponding multitask view to front
@@ -633,9 +661,9 @@ class AppInfoProvider {
             self.observeAccountMetadata()
             self.refreshAccountMetadata()
             
-            if self.apps.count == 1 {
+            if !self.isVisible {
                 self.showDock()
-            } else if self.isVisible {
+            } else {
                 self.updateDockFrame()
             }
         }

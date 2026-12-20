@@ -19,6 +19,7 @@ static inline NSString *LCLivePlugInServiceName(NSString *appGroup, pid_t hostPI
 @property(nonatomic, readonly) pid_t pid;
 + (BOOL)startServerWithError:(NSError **)error;
 + (void)resolvePendingRequests;
++ (LCLivePlugIn *)activeProcessForUUID:(NSUUID *)identifier;
 - (instancetype)initWithUUID:(NSUUID *)identifier configuration:(NSDictionary *)configuration error:(NSError **)error;
 - (BOOL)bindToPID:(pid_t)pid error:(NSError **)error;
 - (void)cancelWithError:(NSError *)error;
