@@ -49,12 +49,15 @@ mach_port_t excPort;
 void *exception_handler(void *unused);
 
 static void ensureBreakpointExceptionHandler(void) {
-    if (excPort) return;
-
-    mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &excPort);
-    mach_port_insert_right(mach_task_self(), excPort, excPort, MACH_MSG_TYPE_MAKE_SEND);
-    pthread_t thread;
-    pthread_create(&thread, NULL, exception_handler, NULL);
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        mach_port_t port = MACH_PORT_NULL;
+        mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port);
+        mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND);
+        excPort = port;
+        pthread_t thread;
+        pthread_create(&thread, NULL, exception_handler, NULL);
+    });
 }
 
 static void overwriteAppExecutableFileType(void) {
@@ -617,8 +620,11 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
     char filePath[PATH_MAX];
     if (fcntl(fd, F_GETPATH, filePath) != 0) return map;
     char newTmpPath[PATH_MAX];
-    sprintf(newTmpPath, "%s/Documents/.fd%d.dylib", getenv("LP_HOME_PATH"), fd);
-    rename(filePath, newTmpPath);
+    const char *lpHomePath = getenv("LP_HOME_PATH");
+    if (!lpHomePath) return map;
+    int written = snprintf(newTmpPath, sizeof(newTmpPath), "%s/Documents/.fd%d-%d.dylib", lpHomePath, getpid(), fd);
+    if (written < 0 || written >= (int)sizeof(newTmpPath)) return map;
+    if (rename(filePath, newTmpPath) != 0) return map;
     map = __mmap(addr, len, prot, flags, fd, offset);
     rename(newTmpPath, filePath);
     
@@ -626,10 +632,12 @@ void* jitless_hook_mmap(void *addr, size_t len, int prot, int flags, int fd, off
 }
 
 static void *machOChainedFixupsValidLinkedit;
+static void *machOHeaderValidLinkeditStructure;
 static void *machoErrorCtor;
 
-void bypass_seg_count_check(void (^block)(void)) {
+void bypass_linkedit_checks(void (^block)(void)) {
     void *validLinkedit = findDyldSymbolWithCache(@"__ZNK6mach_o13ChainedFixups13validLinkeditEybNSt3__14spanIKNS_13MappedSegmentELm18446744073709551615EEEb", &machOChainedFixupsValidLinkedit);
+    void *validLinkeditStructure = findDyldSymbolWithCache(@"__ZNK6mach_o6Header22validStructureLinkeditERKNS_6PolicyEy", &machOHeaderValidLinkeditStructure);
     arm_debug_state64_t origValidLinkeditDebugState = {0};
     exception_mask_t validLinkeditMask = EXC_MASK_BREAKPOINT;
     mach_msg_type_number_t validLinkeditMasksCnt = 1;
@@ -647,6 +655,8 @@ void bypass_seg_count_check(void (^block)(void)) {
         arm_debug_state64_t hookDebugState = origValidLinkeditDebugState;
         hookDebugState.__bvr[1] = (uint64_t)validLinkedit;
         hookDebugState.__bcr[1] = 0x1e5;
+        hookDebugState.__bvr[2] = (uint64_t)validLinkeditStructure;
+        hookDebugState.__bcr[2] = 0x1e5;
         thread_set_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&hookDebugState, ARM_DEBUG_STATE64_COUNT);
     }
 
@@ -696,7 +706,7 @@ kern_return_t catch_mach_exception_raise_state( mach_port_t exception_port, exce
         *new_stateCnt = old_stateCnt;
         arm_thread_state64_set_pc_fptr(*new, jitless_hook_mmap);
         return KERN_SUCCESS;
-    } else if (pc == (uint64_t)machOChainedFixupsValidLinkedit) {
+    } else if (pc == (uint64_t)machOChainedFixupsValidLinkedit || pc == (uint64_t)machOHeaderValidLinkeditStructure) {
         *new = *old;
         *new_stateCnt = old_stateCnt;
         static char emptyValidLinkeditBuffer[100] = "Create an issue on LiveContainer GitHub if you see this.";

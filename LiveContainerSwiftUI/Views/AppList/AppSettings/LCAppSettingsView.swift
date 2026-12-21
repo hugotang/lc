@@ -144,6 +144,10 @@ struct LCAppSettingsView: View {
             
             
             Section {
+                Toggle(isOn: $model.uiHelperProcessesSupport) {
+                    Text("lc.appSettings.helperProcessesSupport".loc)
+                }
+                .disabled(model.uiIs32bit)
                 Toggle(isOn: $model.uiIsJITNeeded) {
                     Text("lc.appSettings.launchWithJit".loc)
                 }
@@ -206,14 +210,12 @@ struct LCAppSettingsView: View {
                     }
                 }
             } footer: {
-
                     if #available(iOS 26.0, *), model.uiIsJITNeeded {
                         Text("lc.appSettings.launchWithJitDesc".loc + "\n" + "lc.appSettings.jit26.scriptDesc".loc)
 
                     } else {
                         Text("lc.appSettings.launchWithJitDesc".loc)
                     }
-                
             }
 
             Section {
@@ -240,6 +242,19 @@ struct LCAppSettingsView: View {
                 }
             }
             
+            Section {
+                NavigationLink {
+                    LCAppLocationSettingsView(model: model)
+                } label: {
+                    HStack {
+                        Label("lc.location.title".loc, systemImage: "mappin.and.ellipse")
+                        Spacer()
+                        Text((model.uiCustomLocation["enabled"] as? Bool == true ? "lc.location.on" : "lc.location.off").loc)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
             if #available(iOS 16.0, *) {
                 Section {
                     Picker(selection: $model.uiIsMultitaskModeSpecificed) {
@@ -249,6 +264,30 @@ struct LCAppSettingsView: View {
                     } label: {
                         Text("lc.appBanner.multitask".loc)
                     }
+                }
+                Section {
+                    NavigationLink {
+                        LCAppDisplaySettingsView(model: model)
+                    } label: {
+                        Text("lc.appSettings.displaySettings".loc)
+                    }
+                    .accessibilityIdentifier("displaySettings.open")
+                }
+                Section {
+                    Toggle(isOn: $model.uiForceAmbientAudio) {
+                        Text("lc.appSettings.forceAmbientAudio".loc)
+                    }
+                    .disabled(model.uiDontInjectTweakLoader)
+                } footer: {
+                    Text("lc.appSettings.forceAmbientAudioDesc".loc)
+                }
+                Section {
+                    Toggle(isOn: $model.uiKeepBackgroundAudio) {
+                        Text("lc.appSettings.keepBackgroundAudio".loc)
+                    }
+                    .disabled(model.uiDontInjectTweakLoader)
+                } footer: {
+                    Text("lc.appSettings.keepBackgroundAudioDesc".loc)
                 }
             }
             
@@ -311,6 +350,11 @@ struct LCAppSettingsView: View {
                 }
                 Toggle(isOn: $model.uiFixLocalNotification) {
                     Text("lc.appSettings.fixLocalNotification".loc)
+                }
+                if #available(iOS 26.0, *) {
+                    Toggle(isOn: $model.uiFixBackgroundTaskIdentifiers) {
+                        Text("lc.appSettings.fixBackgroundTaskIdentifiers".loc)
+                    }
                 }
                 Toggle(isOn: $model.uiUseLCBundleId) {
                     Text("lc.appSettings.useLCBundleId".loc)
@@ -622,6 +666,7 @@ struct LCAppSettingsView: View {
         
         do {
             try LCPath.ensureAppGroupPaths()
+            let oldBundlePath = URL(fileURLWithPath: appInfo.bundlePath()).resolvingSymlinksInPath().path
 
             var moves: [(URL, URL)] = [];
             moves.append((
@@ -664,6 +709,7 @@ struct LCAppSettingsView: View {
             }
             
             appInfo.setBundlePath(LCPath.lcGroupBundlePath.appendingPathComponent(appInfo.relativeBundlePath).path)
+            await MainActor.run { LCLocationSession.invalidate(path: oldBundlePath) }
             appInfo.isShared = true
             model.uiIsShared = true
         } catch {
@@ -687,6 +733,7 @@ struct LCAppSettingsView: View {
         }
         
         do {
+            let oldBundlePath = URL(fileURLWithPath: appInfo.bundlePath()).resolvingSymlinksInPath().path
             var moves: [(URL, URL)] = [];
             moves.append((
                 URL(fileURLWithPath: appInfo.bundlePath()),
@@ -722,6 +769,7 @@ struct LCAppSettingsView: View {
             }
             
             appInfo.setBundlePath(LCPath.bundlePath.appendingPathComponent(appInfo.relativeBundlePath).path)
+            await MainActor.run { LCLocationSession.invalidate(path: oldBundlePath) }
             appInfo.isShared = false
             model.uiIsShared = false
             for container in model.uiContainers {
