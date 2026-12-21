@@ -17,8 +17,11 @@ private struct LCLocationFloatingSurface: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if #available(iOS 26.0, *), lcLocationLiquidGlassEnabled {
             content
-                .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
-                .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+                .background {
+                    Color.clear
+                        .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+                }
+                .background(Color.black.opacity(0.001), in: shape)
         } else {
             content
                 .background(material, in: shape)
