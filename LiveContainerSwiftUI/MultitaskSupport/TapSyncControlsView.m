@@ -7,6 +7,7 @@
 
 @interface LCTapSyncControlsView ()
 @property(nonatomic) UIVisualEffectView *background;
+@property(nonatomic) UIView *divider;
 @property(nonatomic) UIButton *toggleButton, *settingsButton;
 @property(nonatomic) UIPanGestureRecognizer *pan;
 @property(nonatomic) CGRect placementBounds, availableBounds;
@@ -14,6 +15,7 @@
 @property(nonatomic) CGPoint dragStartCenter;
 @property(nonatomic) BOOL dragging, landscape, dragLandscape;
 @property(nonatomic, copy) NSString *lastAnnouncedInterruption;
+- (void)updateBorderColor;
 @end
 
 @implementation LCTapSyncControlsView
@@ -26,15 +28,23 @@
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.layer.cornerRadius = 22;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.shadowColor = UIColor.blackColor.CGColor;
-        self.layer.shadowOpacity = 0.16;
-        self.layer.shadowRadius = 5;
-        self.layer.shadowOffset = CGSizeMake(0, 2);
+        self.layer.shadowOpacity = 0.18;
+        self.layer.shadowRadius = 10;
+        self.layer.shadowOffset = CGSizeMake(0, 3);
         _background = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
         _background.userInteractionEnabled = NO;
         _background.layer.cornerRadius = 22;
+        _background.layer.cornerCurve = kCACornerCurveContinuous;
+        _background.layer.borderWidth = 0.5;
+        _background.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.45].CGColor;
         _background.clipsToBounds = YES;
         [self addSubview:_background];
+        _divider = [UIView new];
+        _divider.userInteractionEnabled = NO;
+        _divider.backgroundColor = [UIColor.separatorColor colorWithAlphaComponent:0.35];
+        [self addSubview:_divider];
         _toggleButton = [UIButton buttonWithType:UIButtonTypeSystem];
         [_toggleButton addTarget:self action:@selector(toggleSync) forControlEvents:UIControlEventTouchUpInside];
         _toggleButton.titleLabel.adjustsFontForContentSizeCategory = YES;
@@ -56,11 +66,18 @@
         }
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(contentSizeChanged:)
                                                    name:UIContentSizeCategoryDidChangeNotification object:nil];
+        if (@available(iOS 17.0, *)) {
+            [self registerForTraitChanges:@[UITraitUserInterfaceStyle.class] withAction:@selector(updateBorderColor)];
+        }
+        [self updateBorderColor];
         [self refresh];
     }
     return self;
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+- (void)updateBorderColor {
+    self.background.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.45].CGColor;
+}
 - (void)contentSizeChanged:(NSNotification *)note { [self refresh]; }
 - (void)toggleSync {
     if (self.showsPerformance) { if (self.configure) self.configure(); return; }
@@ -172,12 +189,14 @@
     configuration.subtitleLineBreakMode = NSLineBreakByTruncatingTail;
     configuration.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attributes) {
         NSMutableDictionary *result = attributes.mutableCopy;
-        result[NSFontAttributeName] = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+        UIFont *base = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
+        result[NSFontAttributeName] = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote] scaledFontForFont:base];
         return result;
     };
     configuration.subtitleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attributes) {
         NSMutableDictionary *result = attributes.mutableCopy;
-        result[NSFontAttributeName] = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption2];
+        UIFont *base = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightRegular];
+        result[NSFontAttributeName] = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleCaption2] scaledFontForFont:base];
         return result;
     };
     self.toggleButton.configuration = configuration;
@@ -196,10 +215,13 @@
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
+    [self updateBorderColor];
     self.background.frame = self.bounds;
     CGFloat settingsWidth = 44;
-    self.toggleButton.frame = CGRectMake(0, 0, MAX(0, self.bounds.size.width - settingsWidth), self.bounds.size.height);
-    self.settingsButton.frame = CGRectMake(CGRectGetMaxX(self.toggleButton.frame), 0, settingsWidth, self.bounds.size.height);
+    CGFloat toggleWidth = MAX(0, self.bounds.size.width - settingsWidth);
+    self.toggleButton.frame = CGRectMake(0, 0, toggleWidth, self.bounds.size.height);
+    self.divider.frame = CGRectMake(toggleWidth, 10, 0.5, MAX(0, self.bounds.size.height - 20));
+    self.settingsButton.frame = CGRectMake(toggleWidth, 0, settingsWidth, self.bounds.size.height);
     self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:22].CGPath;
 }
 - (void)placeInBounds:(CGRect)bounds safeAreaInsets:(UIEdgeInsets)insets {

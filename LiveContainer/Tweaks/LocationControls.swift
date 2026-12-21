@@ -1,5 +1,38 @@
+import Darwin
 import SwiftUI
 import UIKit
+
+private let lcLocationLiquidGlassEnabled: Bool = {
+    if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_UISolariumEnabled") {
+        return unsafeBitCast(symbol, to: (@convention(c) () -> Bool).self)()
+    }
+    return false
+}()
+
+private struct LCLocationFloatingSurface: ViewModifier {
+    let cornerRadius: CGFloat
+    let material: Material
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26.0, *), lcLocationLiquidGlassEnabled {
+            content
+                .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+                .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+        } else {
+            content
+                .background(material, in: shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+        }
+    }
+}
+
+private extension View {
+    func lcFloatingSurface(cornerRadius: CGFloat = 20, material: Material = .regularMaterial) -> some View {
+        modifier(LCLocationFloatingSurface(cornerRadius: cornerRadius, material: material))
+    }
+}
 
 @MainActor
 final class LCLocationControlModel: ObservableObject {
@@ -38,33 +71,100 @@ private struct LCLocationControlsView: View {
     let collapse: () -> Void
     let joystick: () -> Void
 
+    private var statusColor: Color {
+        if !model.enabled { return .secondary }
+        return model.moving ? .blue : .green
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Label("lc.location.title".lcLocationText, systemImage: "location.fill").font(.headline)
-                    Spacer()
-                    Button(action: collapse) { Image(systemName: "chevron.down").frame(width: 44, height: 44) }
-                        .accessibilityLabel("lc.location.collapse".lcLocationText)
-                        .accessibilityIdentifier("location.collapse")
+                HStack(spacing: 10) {
+                    ZStack {
+                        Circle().fill(Color.accentColor.opacity(0.15))
+                        Image(systemName: "location.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .frame(width: 32, height: 32)
+                    .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("lc.location.title".lcLocationText)
+                            .font(.headline)
+                        Text(model.session.title)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Button(action: collapse) {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 32)
+                            .background(Color.primary.opacity(0.08), in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("lc.location.collapse".lcLocationText)
+                    .accessibilityIdentifier("location.collapse")
                 }
-                Text(model.session.title).font(.headline).lineLimit(2)
-                Text("lc.location.allAccounts".lcLocationText).font(.caption).foregroundStyle(.secondary)
-                if let point = model.point {
-                    if !point.name.isEmpty { Text(point.name).lineLimit(2) }
-                    Text(point.text).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                        .accessibilityIdentifier("location.liveCoordinate")
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 8, height: 8)
+                            .accessibilityHidden(true)
+                        Text((model.enabled ? (model.moving ? "lc.location.moving" : "lc.location.stationary") : "lc.location.realLocation").lcLocationText)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(model.moving ? Color.blue : .primary)
+                            .accessibilityIdentifier("location.motionStatus")
+                    }
+                    if let point = model.point {
+                        if !point.name.isEmpty {
+                            Text(point.name)
+                                .font(.subheadline)
+                                .lineLimit(2)
+                        }
+                        Text(point.text)
+                            .font(.system(.callout, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("location.liveCoordinate")
+                    }
+                    Text("lc.location.allAccounts".lcLocationText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
-                Text((model.enabled ? (model.moving ? "lc.location.moving" : "lc.location.stationary") : "lc.location.realLocation").lcLocationText)
-                    .font(.callout).foregroundStyle(model.moving ? Color.blue : Color.secondary)
-                    .accessibilityIdentifier("location.motionStatus")
-                if let error = model.error { Text(error.lcLocationText).font(.caption).foregroundStyle(.red) }
-                Button(action: select) { Label("lc.location.change".lcLocationText, systemImage: "map") }
-                    .accessibilityIdentifier("location.liveChoose")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                if let error = model.error {
+                    Label(error.lcLocationText, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
                 if model.point != nil {
-                    HStack {
+                    HStack(spacing: 8) {
+                        Button(action: joystick) {
+                            Label("lc.location.joystick".lcLocationText, systemImage: "gamecontroller")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
+                        .disabled(!model.enabled)
+                        .accessibilityIdentifier("location.joystickToggle")
+
                         Menu {
-                            ForEach(Array(model.favorites.enumerated()), id: \.offset) { index, value in
+                            ForEach(Array(model.favorites.enumerated()), id: \.offset) { _, value in
                                 if let point = LCLocationPoint(value) {
                                     Button(point.name.isEmpty ? point.text : point.name) { _ = model.session.select(point: value, enabled: true) }
                                 }
@@ -80,13 +180,32 @@ private struct LCLocationControlsView: View {
                                     }
                                 }
                             }
-                        } label: { Label("lc.location.favorites".lcLocationText, systemImage: "star") }
+                        } label: {
+                            Label("lc.location.favorites".lcLocationText, systemImage: "star")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
                         .accessibilityIdentifier("location.favorites")
-                        Spacer()
-                        Button(action: joystick) { Label("lc.location.joystick".lcLocationText, systemImage: "gamecontroller") }
-                        .disabled(!model.enabled).accessibilityIdentifier("location.joystickToggle")
                     }
                 }
+
+                if model.point == nil {
+                    Button(action: select) {
+                        Label("lc.location.change".lcLocationText, systemImage: "map")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("location.liveChoose")
+                } else {
+                    Button(action: select) {
+                        Label("lc.location.change".lcLocationText, systemImage: "map")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("location.liveChoose")
+                }
+
                 if model.point != nil {
                     Button {
                         model.session.stopMoving()
@@ -94,11 +213,16 @@ private struct LCLocationControlsView: View {
                     } label: {
                         Label((model.enabled ? "lc.location.restoreReal" : "lc.location.enable").lcLocationText,
                               systemImage: model.enabled ? "location.slash" : "location.fill")
-                    }.accessibilityIdentifier("location.restoreReal")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(model.enabled ? .red : .green)
+                    .accessibilityIdentifier("location.restoreReal")
                 }
-            }.padding()
+            }
+            .padding(14)
         }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .lcFloatingSurface(cornerRadius: 20, material: .regularMaterial)
         .confirmationDialog("lc.location.restoreRealConfirm".lcLocationText, isPresented: $restoring, titleVisibility: .visible) {
             Button("lc.location.restoreReal".lcLocationText, role: .destructive) { _ = model.session.setEnabled(false) }
                 .accessibilityIdentifier("location.confirmRestoreReal")
@@ -114,43 +238,79 @@ private struct LCLocationCompactJoystickView: View {
     let collapse: () -> Void
     let drag: (CGPoint, UIGestureRecognizer.State) -> Void
 
+    private var speedSymbol: String {
+        if model.speed >= 6 { return "bicycle" }
+        if model.speed >= 3 {
+            if #available(iOS 16.0, *) { return "figure.run" }
+            return "figure.walk"
+        }
+        return "figure.walk"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 LCLocationDragHandle(drag: drag).frame(width: 44, height: 44)
                 Spacer(minLength: 0)
-                Button(action: settings) { Image(systemName: "gearshape").frame(width: 44, height: 44) }
-                    .accessibilityLabel("lc.location.controls".lcLocationText)
-                    .accessibilityIdentifier("location.joystickSettings")
-                Button(action: collapse) { Image(systemName: "chevron.down").frame(width: 44, height: 44) }
-                    .accessibilityLabel("lc.location.collapse".lcLocationText)
-                    .accessibilityIdentifier("location.collapse")
+                Button(action: settings) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("lc.location.controls".lcLocationText)
+                .accessibilityIdentifier("location.joystickSettings")
+                Button(action: collapse) {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("lc.location.collapse".lcLocationText)
+                .accessibilityIdentifier("location.collapse")
             }
             LCLocationJoystick(model: model)
-            .frame(width: 140, height: 140)
-            .accessibilityValue(model.point?.text ?? "")
+                .frame(width: 140, height: 140)
+                .accessibilityValue(model.point?.text ?? "")
             HStack(spacing: 0) {
                 Menu {
                     Button("lc.location.walk".lcLocationText) { setSpeed(1.4) }
                     Button("lc.location.run".lcLocationText) { setSpeed(3) }
                     Button("lc.location.cycle".lcLocationText) { setSpeed(6) }
                 } label: {
-                    Label(String(format: "%g m/s", model.speed), systemImage: model.speed == 6 ? "bicycle" : "figure.walk")
-                        .font(.caption).frame(minHeight: 44)
+                    Label(String(format: "%g m/s", model.speed), systemImage: speedSymbol)
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("lc.location.speed".lcLocationText)
                 .accessibilityIdentifier("location.joystickSpeed")
                 Spacer(minLength: 0)
                 Button { model.stopJoystick() } label: {
-                    Image(systemName: "stop.fill").frame(width: 44, height: 44)
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(model.moving ? Color.white : Color.secondary)
+                        .frame(width: 30, height: 30)
+                        .background(model.moving ? Color.red : Color.primary.opacity(0.08), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .disabled(!model.moving)
                 .accessibilityLabel("lc.location.stopMoving".lcLocationText)
                 .accessibilityIdentifier("location.stopMoving")
             }
         }
         .padding(.horizontal, 8)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .lcFloatingSurface(cornerRadius: 20, material: .ultraThinMaterial)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("lc.location.joystick".lcLocationText + ": " + model.session.title)
         .accessibilityIdentifier("location.compactJoystick")
@@ -173,7 +333,9 @@ private struct LCLocationDragHandle: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(drag) }
     func makeUIView(context: Context) -> UIButton {
         let handle = UIButton(type: .system)
-        handle.setImage(UIImage(systemName: "line.3.horizontal"), for: .normal)
+        handle.setImage(UIImage(systemName: "line.3.horizontal",
+                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)), for: .normal)
+        handle.tintColor = .secondaryLabel
         handle.accessibilityLabel = "lc.location.moveControls".lcLocationText
         handle.accessibilityIdentifier = "location.joystickDrag"
         handle.addGestureRecognizer(UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.moved(_:))))
@@ -203,16 +365,38 @@ struct LCLocationJoystick: UIViewRepresentable {
 final class LCLocationJoystickControl: UIControl {
     var move: ((Double, Double) -> Void)?
     var stop: (() -> Void)?
+    private let innerRing = UIView()
     private let knob = UIView()
     private let compass = UILabel()
     private var trackingCancelled = false
     private var pendingStep: DispatchWorkItem?
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .tertiarySystemFill; layer.cornerRadius = 74
-        knob.backgroundColor = .systemBlue; knob.isUserInteractionEnabled = false; knob.layer.cornerRadius = 22
-        compass.text = "N"; compass.font = .preferredFont(forTextStyle: .caption1); compass.textAlignment = .center
-        addSubview(compass); addSubview(knob)
+        backgroundColor = .tertiarySystemFill
+        layer.cornerRadius = 70
+        layer.borderWidth = 1
+        layer.borderColor = UIColor.separator.withAlphaComponent(0.4).cgColor
+
+        innerRing.isUserInteractionEnabled = false
+        innerRing.backgroundColor = .clear
+        innerRing.layer.borderWidth = 0.5
+        innerRing.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+
+        knob.backgroundColor = .systemBlue
+        knob.isUserInteractionEnabled = false
+        knob.layer.cornerRadius = 22
+        knob.layer.borderWidth = 2
+        knob.layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
+        knob.layer.shadowColor = UIColor.systemBlue.cgColor
+        knob.layer.shadowOpacity = 0.35
+        knob.layer.shadowRadius = 6
+        knob.layer.shadowOffset = CGSize(width: 0, height: 2)
+
+        compass.text = "N"
+        compass.font = .systemFont(ofSize: 11, weight: .semibold)
+        compass.textColor = .secondaryLabel
+        compass.textAlignment = .center
+        addSubview(innerRing); addSubview(compass); addSubview(knob)
         accessibilityIdentifier = "location.joystick"
         isAccessibilityElement = true
         accessibilityLabel = "lc.location.joystick".lcLocationText
@@ -223,11 +407,25 @@ final class LCLocationJoystickControl: UIControl {
             UIAccessibilityCustomAction(name: "lc.location.stepEast".lcLocationText, target: self, selector: #selector(east)),
             UIAccessibilityCustomAction(name: "lc.location.stepWest".lcLocationText, target: self, selector: #selector(west))
         ]
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (control: LCLocationJoystickControl, _) in
+                control.updateBorderColors()
+            }
+        }
+        updateBorderColors()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    private func updateBorderColors() {
+        layer.borderColor = UIColor.separator.withAlphaComponent(0.4).cgColor
+        innerRing.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+    }
     override func layoutSubviews() {
         super.layoutSubviews(); layer.cornerRadius = bounds.width / 2
-        compass.frame = CGRect(x: 0, y: 4, width: bounds.width, height: 20)
+        updateBorderColors()
+        let ringInset = bounds.width * 0.24
+        innerRing.frame = bounds.insetBy(dx: ringInset, dy: ringInset)
+        innerRing.layer.cornerRadius = innerRing.bounds.width / 2
+        compass.frame = CGRect(x: 0, y: 5, width: bounds.width, height: 16)
         if !isTracking { knob.frame = CGRect(x: bounds.midX - 22, y: bounds.midY - 22, width: 44, height: 44) }
     }
     private func update(_ touch: UITouch) {
@@ -239,6 +437,9 @@ final class LCLocationJoystickControl: UIControl {
     }
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         pendingStep?.cancel(); pendingStep = nil; trackingCancelled = false
+        if !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.12) { self.knob.transform = CGAffineTransform(scaleX: 1.08, y: 1.08) }
+        }
         update(touch); return true
     }
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
@@ -250,7 +451,13 @@ final class LCLocationJoystickControl: UIControl {
     override func didMoveToWindow() { super.didMoveToWindow(); if window == nil { finish() } }
     private func finish() {
         pendingStep?.cancel(); pendingStep = nil; trackingCancelled = true
-        stop?(); knob.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        stop?()
+        let reset = {
+            self.knob.transform = .identity
+            self.knob.center = CGPoint(x: self.bounds.midX, y: self.bounds.midY)
+        }
+        if UIAccessibility.isReduceMotionEnabled { reset() }
+        else { UIView.animate(withDuration: 0.18, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0.4, options: .beginFromCurrentState, animations: reset) }
     }
     private func step(_ east: Double, _ north: Double) -> Bool {
         pendingStep?.cancel()
@@ -321,8 +528,19 @@ private final class LCLocationOverlayController: UIViewController, UIAdaptivePre
     override func loadView() { view = LCLocationPassThroughView(); view.backgroundColor = .clear }
     override func viewDidLoad() {
         super.viewDidLoad()
-        button.setImage(UIImage(systemName: "location.fill"), for: .normal)
-        button.backgroundColor = .secondarySystemBackground; button.layer.cornerRadius = 24
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: "location.fill",
+                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
+        config.cornerStyle = .capsule
+        config.background.visualEffect = UIBlurEffect(style: .systemMaterial)
+        config.background.strokeColor = UIColor.separator.withAlphaComponent(0.45)
+        config.background.strokeWidth = 0.5
+        button.configuration = config
+        button.layer.cornerRadius = 24
+        button.layer.shadowColor = UIColor.black.cgColor
+        button.layer.shadowOpacity = 0.18
+        button.layer.shadowRadius = 8
+        button.layer.shadowOffset = CGSize(width: 0, height: 3)
         button.accessibilityLabel = "lc.location.title".lcLocationText + ": " + session.title
         button.accessibilityIdentifier = "location.quickControl"
         button.addTarget(self, action: #selector(toggle), for: .touchUpInside)

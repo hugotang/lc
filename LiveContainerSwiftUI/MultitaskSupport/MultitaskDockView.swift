@@ -832,11 +832,17 @@ public struct MultitaskDockSwiftView: View {
                 .buttonStyle(.plain)
                 .padding(LCDockLayout.padding)
                 .modifier { content in
+                    let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
                     if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
-                        content.glassEffect(.regular, in: .rect(cornerRadius: 15))
+                        content
+                            .glassEffect(.regular, in: .rect(cornerRadius: 20))
+                            .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
                     } else {
-                        content.background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 15))
-                            .overlay(RoundedRectangle(cornerRadius: 15).stroke(.white.opacity(0.25), lineWidth: 1))
+                        content
+                            .background(.ultraThinMaterial, in: shape)
+                            .background(Color.black.opacity(0.42), in: shape)
+                            .overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                            .shadow(color: .black.opacity(0.24), radius: 12, y: 4)
                     }
                 }
             }
@@ -845,10 +851,15 @@ public struct MultitaskDockSwiftView: View {
         .ignoresSafeArea()
     }
 
+    private var usesLiquidGlass: Bool {
+        if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled { return true }
+        return false
+    }
+
     private var dragHandle: some View {
-        Image(systemName: "line.3.horizontal")
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.6))
+        Capsule()
+            .fill(usesLiquidGlass ? Color.primary.opacity(0.32) : Color.white.opacity(0.45))
+            .frame(width: 28, height: 4)
             .frame(maxWidth: .infinity)
             .frame(height: LCDockLayout.handleHeight)
             .contentShape(Rectangle())
@@ -872,13 +883,24 @@ public struct MultitaskDockSwiftView: View {
 private struct DockControlIcon: View {
     let symbol: String
     let color: Color
+
+    private var usesLiquidGlass: Bool {
+        if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled { return true }
+        return false
+    }
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let foreground: Color = usesLiquidGlass ? (color == .gray ? .primary : color) : .white
+        let fillOpacity: Double = usesLiquidGlass ? 0.18 : 0.34
+        let strokeOpacity: Double = usesLiquidGlass ? 0.36 : 0.5
         Image(systemName: symbol)
-            .font(.system(size: 20, weight: .semibold))
-            .foregroundStyle(.white)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(foreground)
             .frame(maxWidth: .infinity)
             .frame(height: LCDockLayout.minimumHitSize)
-            .background(color.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+            .background(color.opacity(fillOpacity), in: shape)
+            .overlay(shape.strokeBorder(color.opacity(strokeOpacity), lineWidth: 0.5))
             .contentShape(Rectangle())
     }
 }
@@ -1067,7 +1089,12 @@ struct AppIconView: View {
     private var isIdentityHidden: Bool { app.appInfo?.isHidden == true && !sharedModel.isHiddenAppUnlocked }
     private var title: String { dockManager.accountTitle(forContainer: app.appUUID) }
     private var isSource: Bool { dockManager.sourceContainer == app.appUUID }
-    
+    private var isFollower: Bool { dockManager.targetContainers.contains(app.appUUID) }
+    private var usesLiquidGlass: Bool {
+        if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled { return true }
+        return false
+    }
+
     var body: some View {
         Button {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -1079,34 +1106,53 @@ struct AppIconView: View {
                 ZStack(alignment: .bottomTrailing) {
                     Group {
                         if isIdentityHidden {
-                            Image(systemName: "lock.fill").foregroundStyle(.white)
+                            Image(systemName: "lock.fill").foregroundStyle(usesLiquidGlass ? Color.primary : Color.white)
                         } else if isLoading && appIcon == nil {
                             LoadingIconView()
                         } else if let icon = appIcon {
                             IconImageView(icon: icon)
                         } else {
-                            RoundedRectangle(cornerRadius: 8).fill(.gray.opacity(0.3))
+                            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.gray.opacity(0.3))
                         }
                     }
                     .frame(width: iconSize, height: iconSize)
                     if !isIdentityHidden {
                         Text("\(app.accountNumber)")
-                            .font(.system(size: 12, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.white).padding(.horizontal, 4).frame(minHeight: 18)
-                            .background(.black.opacity(0.85), in: Capsule())
+                            .font(.system(size: 11, weight: .bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .frame(minHeight: 18)
+                            .background(.black.opacity(0.82), in: Capsule())
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+                            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
                     }
                 }
                 .frame(height: max(LCDockLayout.minimumHitSize, iconSize))
                 .overlay(alignment: .topLeading) {
-                    if isSource && !isIdentityHidden {
-                        Image(systemName: "hand.point.up.left.fill").font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white).padding(3).background(.blue, in: Circle())
+                    if !isIdentityHidden {
+                        if isSource {
+                            Image(systemName: "hand.point.up.left.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(4)
+                                .background(Color.blue, in: Circle())
+                                .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
+                                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        } else if isFollower {
+                            Image(systemName: "link")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(4)
+                                .background(Color.teal, in: Circle())
+                                .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
+                                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        }
                     }
                 }
                 if showsLabels {
                     Text(isIdentityHidden ? "lc.workspace.hiddenApp".loc : app.containerName.isEmpty ? app.appName : app.containerName)
-                        .font(.system(size: 11)).lineLimit(1).truncationMode(.tail)
-                        .foregroundStyle(.white).frame(height: 16)
+                        .font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                        .foregroundStyle(usesLiquidGlass ? Color.primary : Color.white).frame(height: 16)
                 }
             }
             .frame(maxWidth: .infinity)
