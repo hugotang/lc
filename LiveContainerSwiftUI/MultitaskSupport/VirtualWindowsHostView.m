@@ -308,6 +308,10 @@ static CGRect LCCGKeyboardRect(LCWindowGridRect rect) {
     return [LCTapSyncControlsView prefersCompactControlsForSmallestWindowSize:self.smallestTapSyncWindowSize];
 }
 
+- (BOOL)hasHostedWindows {
+    return self.windowOrder.windows.count > 0;
+}
+
 - (BOOL)hasRestorableMinimizedWindows {
     if (!self.window) return NO;
     for (UIView *view in self.windowOrder.windows) {

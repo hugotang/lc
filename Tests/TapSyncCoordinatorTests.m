@@ -78,6 +78,12 @@
     if ((self = [super init])) { _ready = YES; _canReplay = YES; }
     return self;
 }
+- (void)invalidate {
+    self.ready = NO;
+    self.canReplay = NO;
+    if (self.stateDidChange) self.stateDidChange();
+    self.stateDidChange = nil;
+}
 - (void)prepareSession:(NSString *)session source:(BOOL)source mode:(LCTapSyncMode)mode resumeOnSource:(BOOL)resumeOnSource
          syncReturnGesture:(BOOL)syncReturnGesture
                  reply:(void (^)(LCTapSyncResult))reply {
@@ -390,6 +396,31 @@
     self.peers[2].stateDidChange();
     XCTAssertFalse(self.sync.recovering);
     XCTAssertEqualObjects(self.sync.statusKey, @"lc.tapSync.unavailable");
+}
+- (void)testUnregisteringReplacedSceneKeepsReplacementSessionActive {
+    LCTestSyncWindow *window = self.host.tapSyncWindows[1];
+    LCTestSyncGuest *old = window.appSceneVC;
+    LCTestSyncGuest *replacement = [LCTestSyncGuest new];
+    replacement.dataUUID = old.dataUUID;
+    replacement.bundleId = old.bundleId;
+    replacement.view = old.view;
+    replacement.tapSyncPeer = [LCTestSyncPeer new];
+    window.appSceneVC = replacement;
+    [self.sync registerScene:(id)replacement];
+    [self.sync start];
+    XCTAssertTrue(self.sync.active);
+    XCTAssertNotNil(replacement.tapSyncPeer.session);
+
+    [self.sync unregisterScene:(id)old];
+    XCTAssertFalse(old.tapSyncPeer.ready);
+    XCTAssertTrue([self.sync isReadyForContainer:replacement.dataUUID]);
+    XCTAssertTrue(self.sync.active);
+    XCTAssertEqual(replacement.tapSyncPeer.stops, 0u);
+
+    [self.sync unregisterScene:(id)replacement];
+    XCTAssertFalse(self.sync.active);
+    XCTAssertEqualObjects(self.sync.statusKey, @"lc.tapSync.unavailable");
+    XCTAssertFalse([self.sync isReadyForContainer:replacement.dataUUID]);
 }
 - (void)testOptionsPersistWithoutRestoringActiveRecovery {
     XCTAssertFalse(self.sync.resumeOnSource);

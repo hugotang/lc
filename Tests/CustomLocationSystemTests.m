@@ -45,6 +45,11 @@
         [manager stopUpdatingLocation];
         manager.delegate = nil;
         XCTAssertNil(manager.delegate);
+        [manager startUpdatingLocation];
+        XCTAssertNil(manager.delegate);
+        XCTAssertEqual(LCOriginalLocationDelegate(manager, @selector(delegate)), LCProxy(manager));
+        [manager stopUpdatingLocation];
+        XCTAssertNil(LCOriginalLocationDelegate(manager, @selector(delegate)));
     }
 }
 @end

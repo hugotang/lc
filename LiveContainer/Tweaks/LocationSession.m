@@ -30,6 +30,8 @@ NSString *LCLocationLocalized(NSString *key) {
 @property(nonatomic) double east, north, speed, lastTick;
 @property(nonatomic) int token, movementLock;
 @property(nonatomic) BOOL guest;
+- (BOOL)acquireMovementLock;
+- (BOOL)saveAndStopMovement;
 @end
 
 static NSMutableDictionary<NSString *, LCLocationSession *> *LCLocationSessions;
@@ -62,12 +64,26 @@ static NSMutableDictionary<NSString *, LCLocationSession *> *LCLocationSessions;
     }
     return session;
 }
-+ (void)invalidateSessionForPath:(NSString *)path {
++ (LCLocationSession *)cachedSessionForPath:(NSString *)path {
     NSAssert(NSThread.isMainThread, @"Location sessions use the main thread");
-    if (!path.length || !LCLocationSessions) return;
+    if (!path.length || !LCLocationSessions) return nil;
     NSString *standardized = path.stringByStandardizingPath;
     NSString *resolved = standardized.stringByResolvingSymlinksInPath;
-    LCLocationSession *session = LCLocationSessions[resolved] ?: LCLocationSessions[standardized];
+    return LCLocationSessions[path] ?: LCLocationSessions[resolved] ?: LCLocationSessions[standardized];
+}
++ (BOOL)prepareForMoveAtPath:(NSString *)path {
+    LCLocationSession *session = [self cachedSessionForPath:path];
+    if (!session) return YES;
+    if (!session.moving) {
+        // A failed stop leaves our live point to retry. Another controller may
+        // have taken over since the stop released the movement lock.
+        if (![session.snapshot[@"owner"] isEqual:session.identifier]) return YES;
+        if (![session acquireMovementLock]) return NO;
+    }
+    return [session saveAndStopMovement];
+}
++ (void)invalidateSessionForPath:(NSString *)path {
+    LCLocationSession *session = [self cachedSessionForPath:path];
     if (!session) return;
     [session stopMoving];
     [LCLocationUI hideControlsForSession:session];
@@ -116,9 +132,11 @@ static NSMutableDictionary<NSString *, LCLocationSession *> *LCLocationSessions;
         self.error = @"lc.location.saveFailed"; [self changed]; return NO;
     }
     NSMutableDictionary *info = [[NSDictionary dictionaryWithContentsOfFile:self.infoPath] mutableCopy];
-    if (revision && ![revision isEqual:info[@"LCLocationRevision"] ?: @""]) {
+    if (info && revision && ![revision isEqual:info[@"LCLocationRevision"] ?: @""]) {
+        // A newer selection is already durable. Discard only our superseded motion.
         flock(descriptor, LOCK_UN); close(descriptor);
-        [self abandonMovement]; [self refresh]; return NO;
+        self.error = nil;
+        [self abandonMovement]; [self refresh]; return YES;
     }
     BOOL success = NO;
     if (info) { modify(info); success = [info writeToFile:self.infoPath atomically:YES]; }
@@ -186,6 +204,17 @@ static NSMutableDictionary<NSString *, LCLocationSession *> *LCLocationSessions;
     }
     self.snapshot = live; [self changed]; notify_post(self.notificationName.UTF8String); return YES;
 }
+- (BOOL)acquireMovementLock {
+    NSString *lockPath = [self.bundlePath stringByAppendingPathComponent:@".lc-location-movement.lock"];
+    int descriptor = open(lockPath.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
+    if (descriptor < 0 || flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
+        if (descriptor >= 0) close(descriptor);
+        self.error = @"lc.location.otherController"; [self changed]; return NO;
+    }
+    self.movementLock = descriptor;
+    self.error = nil;
+    return YES;
+}
 - (void)moveEast:(double)east north:(double)north speed:(double)speed {
     if (!isfinite(east) || !isfinite(north) || !isfinite(speed) || ![self.snapshot[@"enabled"] boolValue]) return;
     double magnitude = hypot(east, north);
@@ -193,14 +222,8 @@ static NSMutableDictionary<NSString *, LCLocationSession *> *LCLocationSessions;
     self.east = east / magnitude; self.north = north / magnitude; self.speed = fmin(30, speed);
     if (self.moving) return;
     [self refresh];
-    if (![self.snapshot[@"enabled"] boolValue]) return;
-    NSString *lockPath = [self.bundlePath stringByAppendingPathComponent:@".lc-location-movement.lock"];
-    int descriptor = open(lockPath.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
-    if (descriptor < 0 || flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
-        if (descriptor >= 0) close(descriptor);
-        self.error = @"lc.location.otherController"; [self changed]; return;
-    }
-    self.movementLock = descriptor; self.error = nil; self.lastTick = NSProcessInfo.processInfo.systemUptime;
+    if (![self.snapshot[@"enabled"] boolValue] || ![self acquireMovementLock]) return;
+    self.lastTick = NSProcessInfo.processInfo.systemUptime;
     // Capture the point and revision together, after taking movement ownership.
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:self.infoPath];
     self.movementRevision = info[@"LCLocationRevision"] ?: @"";
@@ -230,16 +253,19 @@ static NSMutableDictionary<NSString *, LCLocationSession *> *LCLocationSessions;
     if (self.movementLock >= 0) { flock(self.movementLock, LOCK_UN); close(self.movementLock); self.movementLock = -1; }
 }
 - (void)stopMoving {
-    if (!self.moving) return;
+    if (self.moving) [self saveAndStopMovement];
+}
+- (BOOL)saveAndStopMovement {
     NSDictionary *point = self.snapshot;
     // Compare and save under the same settings lock. A newer selection wins,
     // even if another process has not delivered its notification yet.
-    [self writeInfoForRevision:self.movementRevision modify:^(NSMutableDictionary *info) {
+    BOOL saved = [self writeInfoForRevision:self.movementRevision modify:^(NSMutableDictionary *info) {
         info[LCAppLocationKey] = LCAppLocationSettings(point);
         info[@"LCLocationRevision"] = NSUUID.UUID.UUIDString;
     }];
     [self abandonMovement];
     [self changed];
+    return saved;
 }
 @end
 

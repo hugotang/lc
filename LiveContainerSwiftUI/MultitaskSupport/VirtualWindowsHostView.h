@@ -15,6 +15,7 @@ API_AVAILABLE(ios(16.0))
 @property(nonatomic, readonly) BOOL automaticallyTilesWindows;
 @property(nonatomic, readonly) BOOL maintainsGridLayout;
 @property(nonatomic, readonly) BOOL shouldHideGridWindowBars;
+@property(nonatomic, readonly) BOOL hasHostedWindows;
 @property(nonatomic, readonly) BOOL hasVisibleGridWindows;
 @property(nonatomic, readonly) BOOL hasRestorableMinimizedWindows;
 @property(nonatomic, readonly) BOOL canAdjustGridDividers;
@@ -47,3 +48,14 @@ API_AVAILABLE(ios(16.0))
 - (BOOL)handleStatusBarTapAction:(UIAction *)action;
 - (void)updateFullscreenStatusBar;
 @end
+
+// A minimized guest still belongs to its host. Grid controls may outlive every guest.
+static inline BOOL LCAttachVirtualWindowHost(UIView *host, UIView *rootView, BOOL hasHostedWindows, UIView * _Nullable dock) {
+    if (host.superview && (hasHostedWindows || !rootView.window || host.window == rootView.window)) return NO;
+    UIView *container = rootView.subviews.firstObject ?: rootView;
+    host.frame = container.bounds;
+    [container addSubview:host];
+    [host setNeedsLayout];
+    if (dock.superview && host.window && dock.superview != host.window) [host.window addSubview:dock];
+    return YES;
+}

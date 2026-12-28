@@ -1,8 +1,8 @@
 import Foundation
 
 // Each attempt owns its callbacks. A late completion from an old guest must
-// never terminate or complete a replacement launched in the same native scene.
-struct LCNativeWindowState {
+// never terminate or complete a replacement launched for the same account.
+struct LCWindowLaunchState {
     enum Phase { case launching, running, terminated, closed }
     private(set) var phase: Phase = .launching
     private(set) var attempt = UUID()
@@ -11,11 +11,13 @@ struct LCNativeWindowState {
     private var automaticRestarts: [TimeInterval] = []
     private var recoveryAttempt: UUID?
 
-    mutating func beginLaunch() {
+    @discardableResult
+    mutating func beginLaunch() -> UUID {
         attempt = UUID()
         phase = .launching
         startedAt = nil
         ranBeforeTermination = false
+        return attempt
     }
 
     @discardableResult
@@ -48,5 +50,38 @@ struct LCNativeWindowState {
     mutating func resetAutomaticRestarts() {
         automaticRestarts.removeAll()
         recoveryAttempt = nil
+    }
+}
+
+// Virtual controllers are replaced on every launch. Carry the restart budget
+// across that handoff, and let only the exiting attempt own its queued restart.
+struct LCVirtualWindowRecovery {
+    private var windows: [String: LCWindowLaunchState] = [:]
+
+    mutating func beginLaunch(key: String) -> UUID {
+        windows[key, default: LCWindowLaunchState()].beginLaunch()
+    }
+
+    mutating func initialized(key: String, attempt: UUID, now: TimeInterval) {
+        windows[key]?.initialized(attempt: attempt, succeeded: true, now: now)
+    }
+
+    mutating func exited(key: String, attempt: UUID, allowRestart: Bool, now: TimeInterval) -> Bool {
+        guard var window = windows[key], window.exited(attempt: attempt, now: now) else { return false }
+        guard allowRestart, window.reserveAutomaticRestart(now: now) else {
+            windows.removeValue(forKey: key)
+            return false
+        }
+        windows[key] = window
+        return true
+    }
+
+    func isPending(key: String, attempt: UUID) -> Bool {
+        guard let window = windows[key] else { return false }
+        return window.attempt == attempt && window.phase == .terminated
+    }
+
+    mutating func clearPending(key: String, attempt: UUID) {
+        if isPending(key: key, attempt: attempt) { windows.removeValue(forKey: key) }
     }
 }

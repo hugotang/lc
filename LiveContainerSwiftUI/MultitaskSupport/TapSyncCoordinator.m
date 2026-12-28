@@ -121,7 +121,8 @@ static NSTimeInterval const LCTapSyncPreparationTimeout = 5;
     scene.tapSyncPeer.stateDidChange = ^{
         LCTapSyncCoordinator *coordinator = weakSelf;
         AppSceneViewController *current = weakScene;
-        if (!coordinator || !current) return;
+        // Invalidation can notify synchronously after this account has a new scene.
+        if (!current || [coordinator.scenes objectForKey:current.dataUUID] != current) return;
         if (!current.tapSyncPeer.ready && [coordinator isParticipant:current.dataUUID]) {
             [coordinator stopWithStatus:@"lc.tapSync.unavailable" containers:@[current.dataUUID]];
         }

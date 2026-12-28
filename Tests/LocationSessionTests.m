@@ -3,12 +3,13 @@
 #import "../LiveContainer/Tweaks/LocationSession.m"
 
 // The session suite exercises production persistence without loading Swift UI.
+static __weak LCLocationSession *hiddenSession;
 @implementation LCTestSessionUI
 + (UIViewController *)pickerWithInitial:(NSDictionary *)initial completion:(void (^)(NSDictionary *))completion dismissal:(void (^)(void))dismissal { return [UIViewController new]; }
 + (void)showControlsForSession:(LCLocationSession *)session inScene:(UIWindowScene *)scene {}
 + (void)showShortcutForSession:(LCLocationSession *)session inScene:(UIWindowScene *)scene {}
 + (void)synchronizeShortcutForSession:(LCLocationSession *)session inScene:(UIWindowScene *)scene {}
-+ (void)hideControlsForSession:(LCLocationSession *)session {}
++ (void)hideControlsForSession:(LCLocationSession *)session { hiddenSession = session; }
 + (void)installGuestControlsForSession:(LCLocationSession *)session {}
 @end
 
@@ -26,12 +27,14 @@
 }
 - (void)setUp {
     [super setUp];
+    hiddenSession = nil;
     self.path = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:self.path withIntermediateDirectories:YES attributes:nil error:nil]);
     XCTAssertTrue([@{@"unrelated": @"preserved"} writeToFile:[self.path stringByAppendingPathComponent:@"LCAppInfo.plist"] atomically:YES]);
     self.session = [self newSession];
 }
 - (void)tearDown {
+    [LCLocationSession invalidateSessionForPath:self.path];
     [self.session stopMoving]; self.session = nil;
     [NSFileManager.defaultManager removeItemAtPath:self.path error:nil]; [super tearDown];
 }
@@ -106,6 +109,67 @@
     XCTAssertEqualObjects(self.session.error, @"lc.location.saveFailed");
     flock(descriptor, LOCK_UN); close(descriptor);
     [self.session refresh]; XCTAssertNotEqualObjects(self.session.settings[@"latitude"], @40);
+}
+- (LCLocationSession *)movingCachedSession {
+    LCLocationSession *cached = [LCLocationSession sessionForPath:self.path title:@"Test"];
+    XCTAssertTrue([cached selectPoint:[self point:22] enabled:YES]);
+    [cached moveEast:1 north:0 speed:6];
+    cached.lastTick -= 1;
+    [cached tick];
+    XCTAssertTrue(cached.moving);
+    XCTAssertGreaterThan([cached.snapshot[@"longitude"] doubleValue], 114);
+    return cached;
+}
+- (void)testMovePersistsTheLastPointBeforeEvictingTheOldSession {
+    XCTAssertTrue([LCLocationSession prepareForMoveAtPath:self.path]);
+    XCTAssertNil([LCLocationSession cachedSessionForPath:self.path]);
+    LCLocationSession *cached = [self movingCachedSession];
+    NSString *oldPath = cached.bundlePath;
+    double longitude = [cached.snapshot[@"longitude"] doubleValue];
+    XCTAssertTrue([LCLocationSession prepareForMoveAtPath:oldPath]);
+    XCTAssertFalse(cached.moving);
+    XCTAssertNil(hiddenSession);
+    NSString *destination = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    XCTAssertTrue([NSFileManager.defaultManager moveItemAtPath:oldPath toPath:destination error:nil]);
+    [LCLocationSession invalidateSessionForPath:oldPath];
+    self.path = destination;
+    XCTAssertEqual(hiddenSession, cached);
+    XCTAssertNil([LCLocationSession cachedSessionForPath:oldPath]);
+    LCLocationSession *moved = [LCLocationSession sessionForPath:destination title:@"Moved"];
+    XCTAssertEqualWithAccuracy([moved.settings[@"longitude"] doubleValue], longitude, 1e-9);
+    XCTAssertNil(moved.snapshot[@"speed"]);
+    XCTAssertEqualObjects([NSDictionary dictionaryWithContentsOfFile:moved.infoPath][@"unrelated"], @"preserved");
+}
+- (void)testMoveAbortsOnSaveFailureAndCanRetryTheSamePoint {
+    LCLocationSession *cached = [self movingCachedSession];
+    double longitude = [cached.snapshot[@"longitude"] doubleValue];
+    int descriptor = open([self.path stringByAppendingPathComponent:@".lc-location-settings.lock"].fileSystemRepresentation, O_RDWR);
+    XCTAssertEqual(flock(descriptor, LOCK_EX | LOCK_NB), 0);
+    XCTAssertFalse([LCLocationSession prepareForMoveAtPath:self.path]);
+    XCTAssertFalse(cached.moving);
+    XCTAssertEqualObjects(cached.error, @"lc.location.saveFailed");
+    XCTAssertEqualObjects(cached.settings[@"longitude"], @114);
+    XCTAssertEqual([LCLocationSession cachedSessionForPath:self.path], cached);
+    XCTAssertNil(hiddenSession);
+    flock(descriptor, LOCK_UN); close(descriptor);
+
+    int owner = open([self.path stringByAppendingPathComponent:@".lc-location-movement.lock"].fileSystemRepresentation, O_RDWR);
+    XCTAssertEqual(flock(owner, LOCK_EX | LOCK_NB), 0);
+    XCTAssertFalse([LCLocationSession prepareForMoveAtPath:self.path]);
+    XCTAssertEqualObjects(cached.error, @"lc.location.otherController");
+    flock(owner, LOCK_UN); close(owner);
+
+    XCTAssertTrue([LCLocationSession prepareForMoveAtPath:self.path]);
+    XCTAssertEqualWithAccuracy([cached.settings[@"longitude"] doubleValue], longitude, 1e-9);
+    XCTAssertNil(cached.error);
+}
+- (void)testMoveKeepsANewerSelectionFromAnotherAccount {
+    LCLocationSession *cached = [self movingCachedSession];
+    XCTAssertTrue([self.session selectPoint:[self point:35] enabled:YES]);
+    XCTAssertTrue([LCLocationSession prepareForMoveAtPath:self.path]);
+    XCTAssertFalse(cached.moving);
+    XCTAssertEqualObjects(cached.settings[@"latitude"], @35);
+    XCTAssertEqualObjects(cached.settings[@"longitude"], @114);
 }
 - (void)testInvalidateEvictsCachedSessionAndStopsMovement {
     LCLocationSession *cached = [LCLocationSession sessionForPath:self.path title:@"Test"];

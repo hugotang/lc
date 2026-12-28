@@ -25,7 +25,7 @@ final class NativeAppWindowSession: ObservableObject {
     private static var activeRecovery: String?
     let id = UUID().uuidString
     let info: MultitaskAppInfo
-    @Published private(set) var state = LCNativeWindowState()
+    @Published private(set) var state = LCWindowLaunchState()
     @Published var errorMessage: String?
     @Published private(set) var restarting = false
     // Retain a closing controller until its asynchronous cleanup callback.
@@ -356,97 +356,75 @@ private struct MissingNativeAppWindow: View {
     }
 }
 
+@MainActor
 @objcMembers
-class MultitaskRelaunchManager: NSObject {
-    private static var pendingKeys: Set<String> = []
-    private static let pendingLock = NSLock()
-    @MainActor private static var activeRelaunchKey: String?
-    @MainActor private static var lastRelaunchUptimeByKey: [String: TimeInterval] = [:]
+final class MultitaskRelaunchManager: NSObject {
+    private static var recovery = LCVirtualWindowRecovery()
+    private static var activeRelaunchKey: String?
+    private let bundleId: String
+    private let dataUUID: String
+    private let key: String
+    private let attempt: UUID
 
-    static func scheduleRelaunchIfNeeded(bundleId: String, dataUUID: String, isManualTermination: Bool) {
-        let defaults = LCUtils.appGroupUserDefault
-        let multitaskMode = MultitaskMode(rawValue: defaults.integer(forKey: "LCMultitaskMode")) ?? .virtualWindow
-        guard defaults.bool(forKey: "LCSkipTerminatedScreen"),
-              defaults.bool(forKey: "LCRestartTerminatedApp"),
-              multitaskMode == .virtualWindow,
-              !isManualTermination else { return }
-
+    init(bundleId: String, dataUUID: String) {
         let key = "\(bundleId)#\(dataUUID)"
-        guard markPendingIfNeeded(key: key) else { return }
-
-        Task { @MainActor in
-            defer { clearPending(key: key) }
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            await relaunchApp(bundleId: bundleId, dataUUID: dataUUID, key: key)
-        }
+        self.bundleId = bundleId
+        self.dataUUID = dataUUID
+        self.key = key
+        self.attempt = Self.recovery.beginLaunch(key: key)
     }
 
-    private static func markPendingIfNeeded(key: String) -> Bool {
-        pendingLock.lock()
-        defer { pendingLock.unlock() }
-        if pendingKeys.contains(key) {
-            return false
-        }
-        pendingKeys.insert(key)
-        return true
+    func didInitialize() {
+        Self.recovery.initialized(key: key, attempt: attempt, now: ProcessInfo.processInfo.systemUptime)
     }
 
-    private static func clearPending(key: String) {
-        pendingLock.lock()
-        pendingKeys.remove(key)
-        pendingLock.unlock()
-    }
-
-    @MainActor
-    private static func relaunchApp(bundleId: String, dataUUID: String, key: String) async {
+    private var restartEnabled: Bool {
         let defaults = LCUtils.appGroupUserDefault
-        guard defaults.bool(forKey: "LCSkipTerminatedScreen"),
-              defaults.bool(forKey: "LCRestartTerminatedApp"),
-              (MultitaskMode(rawValue: defaults.integer(forKey: "LCMultitaskMode")) ?? .virtualWindow) == .virtualWindow,
-              !MultitaskManager.isUsing(container: dataUUID),
-              let appModel = lookupAppModel(bundleId: bundleId) else {
-            return
+        let mode = MultitaskMode(rawValue: defaults.integer(forKey: "LCMultitaskMode")) ?? .virtualWindow
+        return defaults.bool(forKey: "LCSkipTerminatedScreen") &&
+            defaults.bool(forKey: "LCRestartTerminatedApp") && mode == .virtualWindow
+    }
+
+    private var canRelaunch: Bool {
+        !Task.isCancelled && Self.recovery.isPending(key: key, attempt: attempt) &&
+            restartEnabled && !MultitaskManager.isUsing(container: dataUUID)
+    }
+
+    @objc(didExitAllowingRestart:)
+    func didExit(allowRestart: Bool) {
+        guard Self.recovery.exited(key: key, attempt: attempt, allowRestart: allowRestart && restartEnabled,
+                                   now: ProcessInfo.processInfo.systemUptime) else { return }
+        Task { @MainActor in
+            defer { Self.recovery.clearPending(key: key, attempt: attempt) }
+            do {
+                try await Task.sleep(nanoseconds: 500_000_000)
+                try await relaunchApp()
+            } catch is CancellationError {
+            } catch let error as CocoaError where error.code == .userCancelled {
+            } catch {
+                print("Failed to restart \(bundleId): \(error)")
+            }
         }
+    }
+
+    private func relaunchApp() async throws {
+        guard canRelaunch, let appModel = Self.lookupAppModel(bundleId: bundleId) else { return }
 
         // Multiple accounts of the same app can exit together (e.g., Jetsam).
-        // Serialize launches on the main actor so runApp does not drop concurrent
-        // accounts on isAppRunning and each account enforces its own cooldown.
+        // Serialize launches so runApp does not drop a second account on isAppRunning.
         let deadline = ProcessInfo.processInfo.systemUptime + 30
-        while activeRelaunchKey != nil || appModel.isAppRunning || appModel.isSigningInProgress {
-            guard ProcessInfo.processInfo.systemUptime < deadline else { return }
-            try? await Task.sleep(nanoseconds: 100_000_000)
+        while Self.activeRelaunchKey != nil || appModel.isAppRunning || appModel.isSigningInProgress {
+            guard canRelaunch, ProcessInfo.processInfo.systemUptime < deadline else { return }
+            try await Task.sleep(nanoseconds: 100_000_000)
         }
 
-        let now = ProcessInfo.processInfo.systemUptime
-        if let lastAttempt = lastRelaunchUptimeByKey[key], now - lastAttempt <= 2 {
-            return
-        }
-        guard defaults.bool(forKey: "LCSkipTerminatedScreen"),
-              defaults.bool(forKey: "LCRestartTerminatedApp"),
-              (MultitaskMode(rawValue: defaults.integer(forKey: "LCMultitaskMode")) ?? .virtualWindow) == .virtualWindow,
-              !MultitaskManager.isUsing(container: dataUUID) else {
-            return
-        }
-
-        activeRelaunchKey = key
-        lastRelaunchUptimeByKey[key] = now
-        defer { if activeRelaunchKey == key { activeRelaunchKey = nil } }
-
-        do {
-            try await appModel.runApp(multitask: true, containerFolderName: dataUUID, launchAllowed: {
-                defaults.bool(forKey: "LCSkipTerminatedScreen") &&
-                    defaults.bool(forKey: "LCRestartTerminatedApp") &&
-                    (MultitaskMode(rawValue: defaults.integer(forKey: "LCMultitaskMode")) ?? .virtualWindow) == .virtualWindow &&
-                    !MultitaskManager.isUsing(container: dataUUID)
-            })
-        } catch is CancellationError {
-        } catch let error as CocoaError where error.code == .userCancelled {
-        } catch {
-            print("Failed to restart \(bundleId): \(error)")
-        }
+        guard canRelaunch else { return }
+        Self.activeRelaunchKey = key
+        defer { Self.activeRelaunchKey = nil }
+        try await appModel.runApp(multitask: true, containerFolderName: dataUUID, launchAllowed: { self.canRelaunch })
     }
     
-    @MainActor static func lookupAppModel(bundleId: String) -> LCAppModel? {
+    static func lookupAppModel(bundleId: String) -> LCAppModel? {
         let sharedModel = DataManager.shared.model
         if let app = sharedModel.apps.first(where: { $0.appInfo.relativeBundlePath == bundleId }) {
             return app

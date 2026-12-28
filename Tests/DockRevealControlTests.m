@@ -1,6 +1,8 @@
 #import <XCTest/XCTest.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import "../LiveContainerSwiftUI/MultitaskSupport/DockRevealControl.h"
+#import "../LiveContainerSwiftUI/MultitaskSupport/VirtualWindowsHostView.h"
+#import "../LiveContainerSwiftUI/MultitaskSupport/WindowGridOrder.h"
 #import "TapSyncTestWindow.h"
 
 @interface LCDockRevealControl (Testing)
@@ -482,6 +484,41 @@
         [self.control hide];
     }
     [self.guest removeGestureRecognizer:gesture];
+}
+- (void)testRetainedDockAndOverlaysMoveTogetherAfterTheLastGuestCloses {
+    UIView *host = [[UIView alloc] initWithFrame:self.guest.bounds];
+    [self.guest addSubview:host];
+    UIView *overlay = [UIView new];
+    overlay.hidden = YES;
+    [host addSubview:overlay];
+    UIView *dock = [UIView new];
+    dock.alpha = 0;
+    [self.window addSubview:dock];
+    LCWindowGridOrder *order = [LCWindowGridOrder new];
+    UIView *minimized = [UIView new];
+    minimized.hidden = YES;
+    [host addSubview:minimized];
+    [order addWindow:minimized];
+
+    UIWindow *other = [[UIWindow alloc] initWithWindowScene:self.window.windowScene];
+    UIView *root = [[UIView alloc] initWithFrame:other.bounds];
+    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(10, 20, 340, 480)];
+    [other addSubview:root];
+    [root addSubview:container];
+    XCTAssertFalse(LCAttachVirtualWindowHost(host, root, order.windows.count > 0, dock));
+    XCTAssertEqual(host.window, self.window);
+    XCTAssertEqual(dock.window, self.window);
+
+    [order removeWindow:minimized];
+    [minimized removeFromSuperview];
+    XCTAssertTrue(LCAttachVirtualWindowHost(host, root, order.windows.count > 0, dock));
+    XCTAssertEqual(host.superview, container);
+    XCTAssertTrue(CGRectEqualToRect(host.frame, container.bounds));
+    XCTAssertEqual(overlay.window, other);
+    XCTAssertEqual(dock.superview, other);
+    XCTAssertFalse(LCAttachVirtualWindowHost(host, root, NO, dock));
+    [dock removeFromSuperview];
+    [host removeFromSuperview];
 }
 - (void)testMovingControlToAnotherHostRemovesTheOldEdgeRecognizer {
     [self showRight:YES hideArrow:NO];

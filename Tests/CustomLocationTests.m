@@ -59,10 +59,14 @@ static BOOL LCTestServicesEnabled = YES;
 
 @interface LCTestLegacyLocationDelegate : NSObject <CLLocationManagerDelegate>
 @property(nonatomic) NSUInteger authorizations, updates;
+@property(nonatomic, strong) CLLocation *previous;
 @end
 @implementation LCTestLegacyLocationDelegate
 - (void)locationManager:(CLLocationManager *)manager didChangeAuthorizationStatus:(CLAuthorizationStatus)status { self.authorizations++; }
-- (void)locationManager:(CLLocationManager *)manager didUpdateToLocation:(CLLocation *)newLocation fromLocation:(CLLocation *)oldLocation { self.updates++; }
+- (void)locationManager:(CLLocationManager *)manager didUpdateToLocation:(CLLocation *)newLocation fromLocation:(CLLocation *)oldLocation {
+    self.previous = oldLocation;
+    self.updates++;
+}
 @end
 
 @interface CustomLocationTests : XCTestCase
@@ -159,6 +163,42 @@ static BOOL LCTestServicesEnabled = YES;
     XCTAssertNil(self.proxy.timer);
     NSUInteger count = self.receiver.locations.count;
     [self.proxy deliver]; XCTAssertEqual(self.receiver.locations.count, count);
+}
+- (void)testPollingRequestObservesPermissionWithoutAGuestDelegate {
+    LCTestLocationManager *manager = [LCTestLocationManager new];
+    manager.authorizationStatus = kCLAuthorizationStatusNotDetermined;
+    [manager requestLocation]; [self drain];
+    XCTAssertNil(manager.delegate);
+    XCTAssertNil(manager.location);
+    id<CLLocationManagerDelegate> observer = LCOriginalLocationDelegate(manager, @selector(delegate));
+    XCTAssertNotNil(observer);
+    manager.authorizationStatus = kCLAuthorizationStatusAuthorizedWhenInUse;
+    [observer locationManagerDidChangeAuthorization:(id)manager]; [self drain];
+    XCTAssertEqualWithAccuracy(manager.location.coordinate.latitude, 22.3193, 0.000001);
+    XCTAssertNil(manager.delegate);
+    XCTAssertNil(LCOriginalLocationDelegate(manager, @selector(delegate)));
+    XCTAssertNil(LCProxy((id)manager).timer);
+    XCTAssertEqual(manager.originalRequests, 0u);
+}
+- (void)testClearingDelegateKeepsAuthorizationObserverUntilLastSubscriptionStops {
+    self.manager.authorizationStatus = kCLAuthorizationStatusNotDetermined;
+    [self.manager startUpdatingLocation];
+    [self.manager startMonitoringSignificantLocationChanges];
+    self.manager.delegate = nil;
+    [self drain];
+    XCTAssertNil(self.manager.delegate);
+    XCTAssertFalse(self.manager.cachedRespondsToHeading);
+    id<CLLocationManagerDelegate> observer = LCOriginalLocationDelegate(self.manager, @selector(delegate));
+    XCTAssertNotNil(observer);
+    self.manager.authorizationStatus = kCLAuthorizationStatusAuthorizedAlways;
+    [observer locationManagerDidChangeAuthorization:(id)self.manager]; [self drain];
+    XCTAssertTrue(self.manager.location.sourceInformation.isSimulatedBySoftware);
+    XCTAssertNil(self.proxy.timer);
+    XCTAssertEqual(self.receiver.locations.count, 0u);
+    [self.manager stopUpdatingLocation];
+    XCTAssertEqual(LCOriginalLocationDelegate(self.manager, @selector(delegate)), observer);
+    [self.manager stopMonitoringSignificantLocationChanges];
+    XCTAssertNil(LCOriginalLocationDelegate(self.manager, @selector(delegate)));
 }
 - (void)testIndependentManagersDelegateReplacementAndNoRealSampleDelivery {
     LCTestLocationManager *other = [LCTestLocationManager new];
@@ -265,6 +305,29 @@ static BOOL LCTestServicesEnabled = YES;
     XCTAssertEqual(self.receiver.locations.count, 3u);
     XCTAssertEqual(self.manager.location.speed, 0); XCTAssertEqual(self.manager.location.course, -1);
     XCTAssertNil(self.proxy.timer);
+}
+- (void)testLegacySystemHistoryIsNeverExposedToSimulatedPolling {
+    LCTestLegacyLocationDelegate *legacy = [LCTestLegacyLocationDelegate new];
+    self.manager.delegate = legacy;
+    [self updateLatitude:22 enabled:NO speed:0 timestamp:0];
+    [self.manager startUpdatingLocation]; [self drain];
+    CLLocation *first = [[CLLocation alloc] initWithLatitude:1 longitude:2];
+    CLLocation *second = [[CLLocation alloc] initWithLatitude:3 longitude:4];
+    self.manager.location = second;
+    [self.proxy locationManager:(id)self.manager didUpdateLocations:@[first]];
+    [self.proxy locationManager:(id)self.manager didUpdateLocations:@[second]];
+    XCTAssertEqual(legacy.previous, first);
+    XCTAssertEqual(self.manager.location, second);
+
+    LCCustomLocationUpdate(@{@"enabled": @YES, @"latitude": @23, @"longitude": @114});
+    // The snapshot has changed, but the manager has not drained its run loop yet.
+    XCTAssertNil(self.manager.location);
+    [self drain]; [self drain];
+    XCTAssertEqualWithAccuracy(self.manager.location.coordinate.latitude, 23, 0.000001);
+    XCTAssertNil(legacy.previous);
+    [self updateLatitude:23 enabled:NO speed:0 timestamp:0];
+    [self.proxy locationManager:(id)self.manager didUpdateLocations:@[first]];
+    XCTAssertNil(legacy.previous);
 }
 - (void)testStoppedManagerDoesNotResumeWhenModeChanges {
     [self.manager startUpdatingLocation]; [self drain];

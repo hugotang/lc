@@ -421,7 +421,7 @@ extension LCUtils {
         return false
     }
 
-    static func moveFilesAtomicallyAfterPreflight(_ moves: [(URL, URL)]) throws {
+    static func moveFilesAtomicallyAfterPreflight(_ moves: [(URL, URL)], beforeMove: () throws -> Void = {}) throws {
         let fileManager = FileManager.default
 
         var seenSources = Set<URL>()
@@ -503,15 +503,24 @@ extension LCUtils {
 
         // MARK: - Execute only after all preflight checks pass
 
-        for (source, destination) in normalizedMoves {
+        try beforeMove()
+        for (index, (source, destination)) in normalizedMoves.enumerated() {
             do {
                 try fileManager.moveItem(at: source, to: destination)
             } catch {
-                throw BatchMoveError.moveFailed(
-                    source: source,
-                    destination: destination,
-                    underlying: error
-                )
+                let failure = BatchMoveError.moveFailed(source: source, destination: destination, underlying: error)
+                // A destination may have become occupied since preflight. Undo
+                // only completed moves, without overwriting any new files.
+                var rollbackFailures: [BatchMoveError] = []
+                for (original, moved) in normalizedMoves.prefix(index).reversed() {
+                    do {
+                        try fileManager.moveItem(at: moved, to: original)
+                    } catch {
+                        rollbackFailures.append(.moveFailed(source: moved, destination: original, underlying: error))
+                    }
+                }
+                if rollbackFailures.isEmpty { throw failure }
+                throw ([failure] + rollbackFailures).map(\.localizedDescription).joined(separator: "\n")
             }
         }
     }

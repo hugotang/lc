@@ -37,7 +37,8 @@ static BOOL LCLocationIsEnabled(void) {
 @property(nonatomic, strong) NSRunLoop *runLoop;
 @property(nonatomic, strong) NSLock *stateLock;
 @property(atomic, strong) NSTimer *timer;
-@property(atomic, strong) CLLocation *lastLocation;
+@property(atomic, strong) CLLocation *lastSimulatedLocation;
+@property(atomic, strong) CLLocation *lastSystemLocation;
 @property(atomic) BOOL updating, significant, requesting, deliveredContinuous, deniedReported;
 @property(atomic) NSUInteger revision;
 @property(atomic) BOOL simulated;
@@ -45,6 +46,7 @@ static BOOL LCLocationIsEnabled(void) {
 - (void)deliver;
 - (void)refreshTimer;
 - (void)invalidateTimer;
+- (void)refreshSystemDelegate;
 - (void)syncModeEnabled:(BOOL)enabled;
 @end
 
@@ -66,6 +68,19 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
     return self;
 }
 - (void)dealloc { [_timer invalidate]; }
+- (void)refreshSystemDelegate {
+    // Polling clients still need authorization callbacks while a request is pending.
+    CLLocationManager *manager = self.manager;
+    id delegate = (self.target || self.updating || self.significant || self.requesting) ? self : nil;
+    if (manager && LCOriginalLocationDelegate(manager, @selector(delegate)) != delegate) {
+        LCOriginalLocationSetDelegate(manager, @selector(setDelegate:), delegate);
+    }
+}
+- (void)finishRequest {
+    if (!self.requesting) return;
+    self.requesting = NO;
+    [self refreshSystemDelegate];
+}
 - (BOOL)respondsToSelector:(SEL)selector {
     return [super respondsToSelector:selector] || [self.target respondsToSelector:selector];
 }
@@ -147,7 +162,8 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
     [self.stateLock lock];
     if (_simulated != enabled) {
         _simulated = enabled;
-        _lastLocation = nil;
+        self.lastSimulatedLocation = nil;
+        self.lastSystemLocation = nil;
         _deliveredContinuous = NO;
         _deniedReported = NO;
         wasUpdating = _updating;
@@ -179,13 +195,13 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
     if (!enabled) return;
     if (!manager || !(self.requesting || self.updating || self.significant)) return;
     if (!LCLocationAuthorized(manager)) {
-        self.lastLocation = nil;
+        self.lastSimulatedLocation = nil;
         BOOL denied = manager.authorizationStatus == kCLAuthorizationStatusDenied ||
             manager.authorizationStatus == kCLAuthorizationStatusRestricted ||
             !LCOriginalLocationServicesEnabled(LCLocationManagerClass, @selector(locationServicesEnabled));
         if (denied && !self.deniedReported) {
             self.deniedReported = YES;
-            self.requesting = NO;
+            [self finishRequest];
             if ([target respondsToSelector:@selector(locationManager:didFailWithError:)]) {
                 [target locationManager:manager didFailWithError:[NSError errorWithDomain:kCLErrorDomain code:kCLErrorDenied userInfo:nil]];
             }
@@ -193,7 +209,7 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
         return;
     }
     self.deniedReported = NO;
-    CLLocation *previous = self.lastLocation;
+    CLLocation *previous = self.lastSimulatedLocation;
     CLLocationCoordinate2D coordinate = snapshot ? CLLocationCoordinate2DMake([snapshot[@"latitude"] doubleValue], [snapshot[@"longitude"] doubleValue]) : LCCustomCoordinate;
     double age = NSDate.date.timeIntervalSince1970 - [snapshot[@"timestamp"] doubleValue];
     BOOL freshMotion = age >= 0 && age < 2.5;
@@ -211,8 +227,8 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
         double threshold = self.updating ? manager.distanceFilter : 500;
         if (threshold > 0 && [location distanceFromLocation:previous] < threshold) return;
     }
-    self.lastLocation = location;
-    self.requesting = NO;
+    self.lastSimulatedLocation = location;
+    [self finishRequest];
     self.deliveredContinuous = YES;
     if ([target respondsToSelector:@selector(locationManager:didUpdateLocations:)]) {
         [target locationManager:manager didUpdateLocations:@[location]];
@@ -223,9 +239,13 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
 #pragma clang diagnostic pop
     }
 }
-- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
-    if (!LCLocationAuthorized(manager)) self.lastLocation = nil;
+- (void)resetHistoryForAuthorizationChange:(CLLocationManager *)manager {
+    if (!LCLocationAuthorized(manager)) self.lastSimulatedLocation = nil;
+    self.lastSystemLocation = nil;
     self.deliveredContinuous = NO;
+}
+- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
+    [self resetHistoryForAuthorizationChange:manager];
     id<CLLocationManagerDelegate> target = self.target;
     if ([target respondsToSelector:_cmd]) [target locationManagerDidChangeAuthorization:manager];
     else if ([target respondsToSelector:@selector(locationManager:didChangeAuthorizationStatus:)]) {
@@ -237,8 +257,7 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
     [self schedule];
 }
 - (void)locationManager:(CLLocationManager *)manager didChangeAuthorizationStatus:(CLAuthorizationStatus)status {
-    if (!LCLocationAuthorized(manager)) self.lastLocation = nil;
-    self.deliveredContinuous = NO;
+    [self resetHistoryForAuthorizationChange:manager];
     id<CLLocationManagerDelegate> target = self.target;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -251,7 +270,7 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
 // the proxy. Heading/region/visit events are forwarded and are outside scope.
 - (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {
     if (!LCLocationIsEnabled()) {
-        self.requesting = NO;
+        [self finishRequest];
         id<CLLocationManagerDelegate> target = self.target;
         if ([target respondsToSelector:_cmd]) {
             [target locationManager:manager didUpdateLocations:locations];
@@ -259,8 +278,9 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
             CLLocation *latest = locations.lastObject;
-            [target locationManager:manager didUpdateToLocation:latest fromLocation:self.lastLocation];
-            self.lastLocation = latest;
+            CLLocation *previous = self.lastSystemLocation;
+            self.lastSystemLocation = latest;
+            [target locationManager:manager didUpdateToLocation:latest fromLocation:previous];
 #pragma clang diagnostic pop
         }
     }
@@ -268,16 +288,16 @@ static BOOL LCLocationAuthorized(CLLocationManager *manager) {
 - (void)locationManager:(CLLocationManager *)manager didUpdateToLocation:(CLLocation *)newLocation fromLocation:(CLLocation *)oldLocation {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    if (!LCLocationIsEnabled() && [self.target respondsToSelector:_cmd]) {
-        self.requesting = NO;
-        [self.target locationManager:manager didUpdateToLocation:newLocation fromLocation:oldLocation];
+    if (!LCLocationIsEnabled()) {
+        [self finishRequest];
+        if ([self.target respondsToSelector:_cmd]) [self.target locationManager:manager didUpdateToLocation:newLocation fromLocation:oldLocation];
     }
 #pragma clang diagnostic pop
 }
 - (void)locationManager:(CLLocationManager *)manager didFailWithError:(NSError *)error {
     // Ignore late sensor failures while our covered subscriptions are simulated.
     if (LCLocationIsEnabled()) return;
-    if (!LCLocationIsEnabled()) self.requesting = NO;
+    [self finishRequest];
     if ([self.target respondsToSelector:_cmd]) [self.target locationManager:manager didFailWithError:error];
 }
 @end
@@ -298,12 +318,11 @@ static void LCLocationSetDelegate(CLLocationManager *manager, SEL selector, id d
     LCLocationDelegateProxy *proxy = LCProxy(manager);
     if (!proxy) { LCOriginalLocationSetDelegate(manager, selector, delegate); return; }
     proxy.target = delegate;
+    proxy.lastSystemLocation = nil;
     // Clear first so Core Location does not short-circuit on the same proxy pointer
     // and refreshes cached optional delegate selectors (heading, regions, beacons, visits).
     LCOriginalLocationSetDelegate(manager, selector, nil);
-    if (delegate) {
-        LCOriginalLocationSetDelegate(manager, selector, proxy);
-    }
+    [proxy refreshSystemDelegate];
     proxy.revision++;
     proxy.deliveredContinuous = NO;
     proxy.deniedReported = NO;
@@ -317,7 +336,7 @@ static CLLocation *LCLocationLast(CLLocationManager *manager, SEL selector) {
     LCLocationDelegateProxy *proxy = LCProxy(manager);
     if (!proxy) return LCOriginalLocationLast(manager, selector);
     if (!LCLocationIsEnabled()) return LCOriginalLocationLast(manager, selector);
-    return LCLocationAuthorized(manager) ? proxy.lastLocation : nil;
+    return LCLocationAuthorized(manager) ? proxy.lastSimulatedLocation : nil;
 }
 static void LCLocationStart(CLLocationManager *manager, SEL selector) {
     LCLocationDelegateProxy *proxy = LCProxy(manager);
@@ -336,6 +355,7 @@ static void LCLocationStart(CLLocationManager *manager, SEL selector) {
     if (selector == @selector(requestLocation)) proxy.requesting = YES;
     else if (selector == @selector(startMonitoringSignificantLocationChanges)) proxy.significant = YES;
     else proxy.updating = YES;
+    [proxy refreshSystemDelegate];
     proxy.deliveredContinuous = NO;
     proxy.deniedReported = NO;
     if (!enabled && !resumed) {
@@ -366,6 +386,7 @@ static void LCLocationStop(CLLocationManager *manager, SEL selector) {
         else LCOriginalSignificantStop(manager, selector);
     }
     if (stillActive) [proxy schedule];
+    else [proxy refreshSystemDelegate];
 }
 
 static void LCLocationDistanceFilter(CLLocationManager *manager, SEL selector, CLLocationDistance distance) {

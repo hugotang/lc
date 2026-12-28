@@ -17,6 +17,7 @@
 @property(nonatomic) LCWindowChromeLayout *chromeLayout;
 @property(nonatomic) BOOL observingChromeDefaults;
 @property(nonatomic) NSString* dataUUID;
+@property(nonatomic) MultitaskRelaunchManager *relaunchManager;
 @property(nonatomic) int pid;
 @property(nonatomic) CGRect originalFrame;
 @property(nonatomic) UIBarButtonItem *maximizeButton;
@@ -39,6 +40,7 @@
     [rootVC addChildViewController:self];
     
     _dataUUID = dataUUID;
+    _relaunchManager = [[MultitaskRelaunchManager alloc] initWithBundleId:bundleId dataUUID:dataUUID];
     _scaleRatio = 1.0;
     _isMaximized = [NSUserDefaults.lcUserDefaults boolForKey:@"LCLaunchMultitaskMaximized"] &&
                    !MultitaskDockManager.shared.windowHostingView.automaticallyTilesWindows;
@@ -499,14 +501,15 @@
 }
 
 - (void)appSceneVCAppDidExit:(AppSceneViewController*)vc {
-    [self hideLocationControls];
     BOOL wasTerminated = self.isAppTerminated;
+    BOOL isManual = self.isAppTerminationRequested;
+    BOOL skipTerminationScreen = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCSkipTerminatedScreen"];
+    if (!wasTerminated) [self.relaunchManager didExitAllowingRestart:skipTerminationScreen && !isManual];
     self.isAppTerminated = YES;
+    [self hideLocationControls];
     [self.windowMinimization invalidate];
     [MultitaskDockManager.shared gridLayoutDidChange];
-    BOOL skipTerminationScreen = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCSkipTerminatedScreen"];
     [MultitaskDockManager.shared.windowHostingView updateFullscreenStatusBar];
-    BOOL isManual = _isAppTerminationRequested;
     if(isManual || skipTerminationScreen) {
         if (self.windowRemoved) return;
         self.windowRemoved = YES;
@@ -524,10 +527,6 @@
             [self.view removeFromSuperview];
             [self removeFromParentViewController];
         }];
-
-        if(skipTerminationScreen) {
-            [MultitaskRelaunchManager scheduleRelaunchIfNeededWithBundleId:self.appSceneVC.bundleId dataUUID:self.dataUUID isManualTermination:isManual];
-        }
     } else if (!wasTerminated) {
         UILabel *label = [[UILabel alloc] initWithFrame:self.view.bounds];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -542,6 +541,7 @@
 }
 
 - (void)appSceneVC:(AppSceneViewController*)vc didInitializeWithError:(NSError *)error {
+    if (!error) [self.relaunchManager didInitialize];
     dispatch_async(dispatch_get_main_queue(), ^{
         void (^handler)(NSNumber *, NSError *) = self.pidAvailableHandler;
         self.pidAvailableHandler = nil;

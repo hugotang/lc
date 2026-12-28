@@ -19,6 +19,8 @@ static NSDictionary *capturedEnvironment;
 static NSUInteger launchCalls;
 static NSError *nativeLaunchError;
 static NSArray *nativePIDs;
+static BOOL holdNativeReady;
+static void (^pendingNativeReady)(NSError *, NSArray *, NSArray *);
 static NSString *testTeamIdentifier;
 static NSBundle *testHostBundle;
 static bool testIsLiveProcess;
@@ -104,6 +106,10 @@ static void nativeReady(id object, SEL selector, NSArray *plugins, bool synchron
     (void)object; (void)selector; (void)synchronously; (void)languages; (void)persona; (void)sandbox;
     launchCalls++;
     capturedEnvironment = [environment copy];
+    if (holdNativeReady) {
+        pendingNativeReady = [ready copy];
+        return;
+    }
     if (ready) ready(nativeLaunchError, nativePIDs ?: @[@43210], @[[plugins.firstObject uuid] ?: NSUUID.UUID]);
 }
 
@@ -121,6 +127,8 @@ static void resetRegistry(void) {
     capturedEnvironment = nil;
     nativeLaunchError = nil;
     nativePIDs = nil;
+    holdNativeReady = NO;
+    pendingNativeReady = nil;
     launchCalls = 0;
     orig_readyPlugIns = nativeReady;
 }
@@ -351,6 +359,25 @@ static void testConcurrentRegistrationAndTerminalCleanup(void) {
 
 static dispatch_time_t testDeadline(void) { return dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC); }
 
+static xpc_connection_t requestConfiguration(xpc_endpoint_t endpoint, NSDictionary *configuration, dispatch_semaphore_t receivedReply) {
+    xpc_connection_t client = xpc_connection_create_from_endpoint(endpoint);
+    xpc_connection_set_event_handler(client, ^(xpc_object_t event) { (void)event; });
+    xpc_connection_resume(client);
+    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_int64(request, "cmd", LCLivePlugInCommandLaunchConfiguration);
+    xpc_connection_send_message_with_reply(client, request, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^(xpc_object_t reply) {
+        assert(xpc_get_type(reply) == XPC_TYPE_DICTIONARY);
+        size_t length = 0;
+        const void *bytes = xpc_dictionary_get_data(reply, "payload", &length);
+        assert(bytes && length);
+        NSSet *classes = [NSSet setWithObjects:NSDictionary.class, NSArray.class, NSString.class, NSNumber.class, NSData.class, nil];
+        NSDictionary *decoded = [NSKeyedUnarchiver unarchivedObjectOfClasses:classes fromData:[NSData dataWithBytes:bytes length:length] error:nil];
+        assert([decoded isEqual:configuration]);
+        dispatch_semaphore_signal(receivedReply);
+    });
+    return client;
+}
+
 static void testConfigurationWithRealXPC(BOOL requestFirst) {
     resetRegistry();
     NSDictionary *configuration = @{@"bundlePath": @"/fixture/helper.appex", @"bookmarks": @[[NSData data]], @"options": @{@"enabled": @YES}};
@@ -383,29 +410,14 @@ static void testConfigurationWithRealXPC(BOOL requestFirst) {
     });
     xpc_connection_resume(testListener);
     xpc_endpoint_t endpoint = xpc_endpoint_create(testListener);
-    xpc_connection_t client = xpc_connection_create_from_endpoint(endpoint);
-    xpc_connection_set_event_handler(client, ^(xpc_object_t event) { (void)event; });
-    xpc_connection_resume(client);
     if (!requestFirst) assert([process bindToPID:getpid() error:&error] && !error);
-    xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_dictionary_set_int64(request, "cmd", LCLivePlugInCommandLaunchConfiguration);
-    __block NSDictionary *decoded;
-    xpc_connection_send_message_with_reply(client, request, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^(xpc_object_t reply) {
-        assert(xpc_get_type(reply) == XPC_TYPE_DICTIONARY);
-        size_t length = 0;
-        const void *bytes = xpc_dictionary_get_data(reply, "payload", &length);
-        assert(bytes && length);
-        NSSet *classes = [NSSet setWithObjects:NSDictionary.class, NSArray.class, NSString.class, NSNumber.class, NSData.class, nil];
-        decoded = [NSKeyedUnarchiver unarchivedObjectOfClasses:classes fromData:[NSData dataWithBytes:bytes length:length] error:nil];
-        dispatch_semaphore_signal(receivedReply);
-    });
+    xpc_connection_t client = requestConfiguration(endpoint, configuration, receivedReply);
     assert(dispatch_semaphore_wait(receivedRequest, testDeadline()) == 0);
     if (requestFirst) {
         LCWithPlugInState(^{ assert(pendingRequests.count == 1 && !process.connection); });
         assert([process bindToPID:getpid() error:&error] && !error);
     }
     assert(dispatch_semaphore_wait(receivedReply, testDeadline()) == 0);
-    assert([decoded isEqual:configuration]);
     LCWithPlugInState(^{ assert(!pendingRequests.count && !pendingConnections.count && !process.configurationData); });
     assert([LCLivePlugIn activeProcessForUUID:identifier] == process);
 
@@ -415,18 +427,41 @@ static void testConfigurationWithRealXPC(BOOL requestFirst) {
     nativePIDs = @[@(getpid())];
     __block NSError *reuseError = nil;
     __block NSUInteger reuseCallbacks = 0;
-    hook_readyPlugIns(nil, NULL, (id)@[reused], NO, @{}, @[], nil, nil, ^(NSError *err, NSArray *pids, NSArray *uuids) {
+    void (^reuseReady)(NSError *, NSArray *, NSArray *) = ^(NSError *err, NSArray *pids, NSArray *uuids) {
         (void)uuids;
         reuseError = err;
         assert(pids.count == 1 && [pids.firstObject intValue] == getpid());
         reuseCallbacks++;
-    });
+    };
+    hook_readyPlugIns(nil, NULL, (id)@[reused], NO, @{}, @[], nil, nil, reuseReady);
     assert(!reuseError && reuseCallbacks == 1);
 
+    holdNativeReady = YES;
+    hook_readyPlugIns(nil, NULL, (id)@[reused], NO, @{}, @[], nil, nil, reuseReady);
+    assert(pendingNativeReady && reuseCallbacks == 1);
     xpc_connection_cancel(client);
     assert(dispatch_semaphore_wait(disconnected, testDeadline()) == 0);
     LCWithPlugInState(^{ assert(!launches.count && process.finished); });
     assert(![LCLivePlugIn activeProcessForUUID:identifier]);
+
+    // Run once with no active helper and once with a new connection under the same UUID and PID.
+    LCLivePlugIn *replacement = nil;
+    if (requestFirst) {
+        replacement = [[LCLivePlugIn alloc] initWithUUID:identifier configuration:configuration error:&error];
+        assert(replacement && !error);
+        assert([replacement bindToPID:getpid() error:&error] && !error);
+        client = requestConfiguration(endpoint, configuration, receivedReply);
+        assert(dispatch_semaphore_wait(receivedReply, testDeadline()) == 0);
+        assert([LCLivePlugIn activeProcessForUUID:identifier] == replacement);
+    }
+    pendingNativeReady(nil, nativePIDs, @[identifier]);
+    pendingNativeReady = nil;
+    assert(reuseError && reuseCallbacks == 2);
+    assert([LCLivePlugIn activeProcessForUUID:identifier] == replacement);
+    if (replacement) {
+        xpc_connection_cancel(client);
+        assert(dispatch_semaphore_wait(disconnected, testDeadline()) == 0);
+    }
     xpc_connection_cancel(testListener);
 }
 

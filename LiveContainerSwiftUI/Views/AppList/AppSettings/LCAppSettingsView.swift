@@ -651,6 +651,20 @@ struct LCAppSettingsView: View {
         }
     }
 
+    @MainActor
+    private func moveAppFiles(to directory: URL, otherMoves: [(URL, URL)]) throws {
+        let bundle = URL(fileURLWithPath: appInfo.bundlePath())
+        let oldPath = bundle.resolvingSymlinksInPath().path
+        let destination = directory.appendingPathComponent(appInfo.relativeBundlePath)
+        // Move the bundle last so a failed data or tweak move leaves the session at its original path.
+        try LCUtils.moveFilesAtomicallyAfterPreflight(otherMoves + [(bundle, destination)]) {
+            guard LCLocationSession.prepareForMove(path: oldPath) else { throw "lc.location.saveFailed".loc }
+        }
+        appInfo.setBundlePath(destination.path)
+        LCLocationSession.invalidate(path: oldPath)
+    }
+
+    @MainActor
     func moveToAppGroup() async {
         for container in appInfo.containers {
             if let runningLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) {
@@ -666,13 +680,7 @@ struct LCAppSettingsView: View {
         
         do {
             try LCPath.ensureAppGroupPaths()
-            let oldBundlePath = URL(fileURLWithPath: appInfo.bundlePath()).resolvingSymlinksInPath().path
-
-            var moves: [(URL, URL)] = [];
-            moves.append((
-                URL(fileURLWithPath: appInfo.bundlePath()),
-                LCPath.lcGroupBundlePath.appendingPathComponent(appInfo.relativeBundlePath)
-            ))
+            var moves: [(URL, URL)] = []
             for container in model.uiContainers {
                 if container.storageBookMark != nil {
                     continue
@@ -690,7 +698,7 @@ struct LCAppSettingsView: View {
                 ))
             }
             
-            try LCUtils.moveFilesAtomicallyAfterPreflight(moves)
+            try moveAppFiles(to: LCPath.lcGroupBundlePath, otherMoves: moves)
             
             for container in model.uiContainers {
                 if container.storageBookMark != nil {
@@ -708,8 +716,6 @@ struct LCAppSettingsView: View {
                 })
             }
             
-            appInfo.setBundlePath(LCPath.lcGroupBundlePath.appendingPathComponent(appInfo.relativeBundlePath).path)
-            await MainActor.run { LCLocationSession.invalidate(path: oldBundlePath) }
             appInfo.isShared = true
             model.uiIsShared = true
         } catch {
@@ -719,6 +725,7 @@ struct LCAppSettingsView: View {
         
     }
     
+    @MainActor
     func movePrivateDoc() async {
         for container in appInfo.containers {
             if let runningLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) {                
@@ -733,12 +740,7 @@ struct LCAppSettingsView: View {
         }
         
         do {
-            let oldBundlePath = URL(fileURLWithPath: appInfo.bundlePath()).resolvingSymlinksInPath().path
-            var moves: [(URL, URL)] = [];
-            moves.append((
-                URL(fileURLWithPath: appInfo.bundlePath()),
-                LCPath.bundlePath.appendingPathComponent(appInfo.relativeBundlePath)
-            ))
+            var moves: [(URL, URL)] = []
             for container in model.uiContainers {
                 if container.storageBookMark != nil {
                     continue
@@ -755,7 +757,7 @@ struct LCAppSettingsView: View {
                 ))
             }
             
-            try LCUtils.moveFilesAtomicallyAfterPreflight(moves)
+            try moveAppFiles(to: LCPath.bundlePath, otherMoves: moves)
             
             for container in model.uiContainers {
                 if container.storageBookMark != nil {
@@ -768,8 +770,6 @@ struct LCAppSettingsView: View {
                 model.uiTweakFolder = tweakFolder
             }
             
-            appInfo.setBundlePath(LCPath.bundlePath.appendingPathComponent(appInfo.relativeBundlePath).path)
-            await MainActor.run { LCLocationSession.invalidate(path: oldBundlePath) }
             appInfo.isShared = false
             model.uiIsShared = false
             for container in model.uiContainers {

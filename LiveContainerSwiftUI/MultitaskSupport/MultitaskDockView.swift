@@ -202,12 +202,11 @@ class AppInfoProvider {
 
     public var keyWindow: UIWindow? {
         if let window = windowHostingView.window { return window }
-        if let window = hostingController?.view.window { return window }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let activeScene = scenes.first { $0.activationState == .foregroundActive } ??
             scenes.first { $0.activationState == .foregroundInactive } ??
             scenes.first
-        return activeScene?.windows.first { $0.isKeyWindow } ?? activeScene?.windows.first
+        return activeScene?.windows.first { $0.isKeyWindow } ?? activeScene?.windows.first ?? hostingController?.view.window
     }
 
     @objc(ensureWindowHostingViewAttachedTo:)
@@ -215,14 +214,10 @@ class AppInfoProvider {
         let work = {
             let targetRoot = rootViewController ?? self.keyWindow?.rootViewController
             guard let rootView = targetRoot?.view else { return }
-            let needsAttach = self.windowHostingView.superview == nil ||
-                (rootViewController != nil && self.windowHostingView.window !== rootView.window &&
-                 self.windowHostingView.subviews.isEmpty)
-            guard needsAttach else { return }
-            let hostContainer = rootView.subviews.first ?? rootView
-            if self.windowHostingView.superview !== hostContainer {
-                hostContainer.addSubview(self.windowHostingView)
-            }
+            let host = self.windowHostingView
+            guard LCAttachVirtualWindowHost(host, rootView, host.hasHostedWindows, self.hostingController?.viewIfLoaded) else { return }
+            self.cancelDockDrag()
+            if self.isVisible { self.updateDockFrame(animated: false) }
         }
         if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
     }
@@ -311,6 +306,8 @@ class AppInfoProvider {
 
     private func updateDockFrame(animated: Bool = true) {
         guard let hostingController, let window = keyWindow else { return }
+        let changedWindow = isVisible && hostingController.view.superview !== window
+        if changedWindow { window.addSubview(hostingController.view) }
         let layout = dockLayout
         let placement = placementStore.load(landscape: isLandscape)
         isOnRightSide = placement.right
@@ -323,7 +320,7 @@ class AppInfoProvider {
         } else {
             hideGesture.detach()
         }
-        applyNewFrame(newFrame, for: hostingController, animated: animated)
+        applyNewFrame(newFrame, for: hostingController, animated: animated && !changedWindow)
         if isVisible && isDockHidden {
             let hideArrow = LCUtils.appGroupUserDefault.bool(forKey: "LCHideCollapsedDock")
             revealControl.tapToRevealEnabled = !hideArrow || !LCUtils.appGroupUserDefault.bool(forKey: "LCDockHiddenArrowSwipeOnly")
@@ -484,15 +481,11 @@ class AppInfoProvider {
         guard isDockEnabled() else { return }
         let work = {
             self.ensureWindowHostingViewAttached()
-            guard !self.isVisible,
-                  let hostingController = self.hostingController,
-                  let keyWindow = self.keyWindow else { return }
+            guard !self.isVisible, let hostingController = self.hostingController, self.keyWindow != nil else { return }
             self.isVisible = true
             self.visibilityGeneration &+= 1
-            if hostingController.view.superview == nil {
-                keyWindow.addSubview(hostingController.view)
-            }
             hostingController.view.layer.removeAllAnimations()
+            hostingController.view.transform = .identity
             hostingController.view.isUserInteractionEnabled = true
             self.hostGeometryDidChange()
             self.updateDockFrame(animated: false)

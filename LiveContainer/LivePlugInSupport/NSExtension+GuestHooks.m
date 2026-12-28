@@ -150,15 +150,19 @@ void hook_readyPlugIns(id self, SEL _cmd, NSArray<PKHostPlugIn*>* plugins, bool 
         return;
     }
 
-    LCLivePlugIn *existing = [LCLivePlugIn activeProcessForUUID:[plugin uuid]];
+    NSUUID *identifier = plugin.uuid;
+    LCLivePlugIn *existing = [LCLivePlugIn activeProcessForUUID:identifier];
     if (existing) {
         orig_readyPlugIns(self, _cmd, plugins, synchronously, launchEnvironment, languages, persona, sandbox, ^(NSError *error, NSArray<NSNumber *> *pids, NSArray<NSUUID *> *uuids) {
             NSNumber *pid = pids.firstObject;
             if (!error && (![pid isKindOfClass:NSNumber.class] || pid.intValue != existing.pid)) {
                 error = LCGuestExtensionError(@"PluginKit returned an unexpected process for an active helper");
+            }
+            if (error) {
                 [existing cancelWithError:error];
-            } else if (error) {
-                [existing cancelWithError:error];
+            } else if ([LCLivePlugIn activeProcessForUUID:identifier] != existing) {
+                // The old launch retains its PID after disconnection. A replacement may reuse both IDs.
+                error = LCGuestExtensionError(@"The guest helper disconnected or was replaced during reuse");
             }
             if (ready) ready(error, pids, uuids);
         });
@@ -171,7 +175,7 @@ void hook_readyPlugIns(id self, SEL _cmd, NSArray<PKHostPlugIn*>* plugins, bool 
         if (ready) ready(preparationError ?: LCGuestExtensionError(@"Unable to prepare the guest helper"), nil, nil);
         return;
     }
-    LCLivePlugIn *lp = [[LCLivePlugIn alloc] initWithUUID:[plugin uuid] configuration:configuration error:&preparationError];
+    LCLivePlugIn *lp = [[LCLivePlugIn alloc] initWithUUID:identifier configuration:configuration error:&preparationError];
     if (!lp) {
         if (ready) ready(preparationError, nil, nil);
         return;
