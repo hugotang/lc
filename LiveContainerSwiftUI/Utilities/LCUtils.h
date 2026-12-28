@@ -40,7 +40,6 @@ uint32_t dyld_get_sdk_version(const struct mach_header* mh);
 + (BOOL)isTXMScriptRequired;
 + (NSString *)base64EncodedUniversalJITScript;
 
-+ (BOOL)isAppGroupAltStoreLike;
 + (Store)store;
 + (NSString *)appUrlScheme;
 + (NSString *)storeInstallURLScheme;

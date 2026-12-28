@@ -9,11 +9,12 @@ struct LCAppListFilter {
     var storage: LCAppStorageFilter = .all
     var needsJIT = false
     var query = ""
-    var isActive: Bool { storage != .all || needsJIT || !query.isEmpty }
+    var hasFilters: Bool { storage != .all || needsJIT }
+    var isActive: Bool { hasFilters || !query.isEmpty }
 
-    func matches(name: String, bundleIdentifier: String?, isShared: Bool, needsJIT: Bool) -> Bool {
+    func matches(name: String, bundleIdentifier: String?, isShared: Bool, needsJIT: Bool, is32Bit: Bool = false) -> Bool {
         guard storage == .all || (storage == .shared ? isShared : !isShared),
-              !self.needsJIT || needsJIT else { return false }
+              !self.needsJIT || needsJIT || is32Bit else { return false }
         return query.isEmpty || name.localizedCaseInsensitiveContains(query) ||
             (bundleIdentifier?.localizedCaseInsensitiveContains(query) ?? false)
     }
