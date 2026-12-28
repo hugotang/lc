@@ -88,7 +88,10 @@
     }
 }
 - (void)openCoordinates {
-    [self tapWhenReady:self.app.buttons[@"location.coordinates"]];
+    // The first MapKit sheet can be visible before its accessibility snapshot is ready.
+    XCUIElement *coordinates = self.app.buttons[@"location.coordinates"];
+    XCTAssertTrue([coordinates waitForExistenceWithTimeout:60]);
+    [self tapWhenReady:coordinates];
     XCTAssertTrue([self.app.textFields[@"lc.location.latitude"] waitForExistenceWithTimeout:10]);
 }
 - (void)enter:(NSString *)value field:(NSString *)identifier {
@@ -113,6 +116,13 @@
     [self waitForElement:self.app.staticTexts[@"location.selectedCoordinate"]
                matching:[NSPredicate predicateWithFormat:@"exists == YES AND hittable == YES AND label == %@", coordinate]];
     [self waitForLabel:coordinate identifier:@"location.selectedCoordinate"];
+}
+- (void)saveLocationWithoutEnabling {
+    [self tapWhenReady:self.app.buttons[@"location.choose"]];
+    [self selectCoordinatePair:@"22, 114" expected:@"22.000000, 114.000000"];
+    [self tapWhenReady:self.app.buttons[@"location.save"]];
+    [self waitForAbsent:@"location.save"];
+    [self waitForElement:[self switchControl:@"location.enabled"] matching:[NSPredicate predicateWithFormat:@"value == '0'"]];
 }
 - (void)attachScreenshot {
     XCTAttachment *attachment = [XCTAttachment attachmentWithScreenshot:self.app.screenshot];
@@ -298,10 +308,10 @@
 }
 
 - (void)testCompactJoystickPassesTouchesThroughToShortcutSwitch {
+    // Start with a saved point so enabling location only changes the switch.
+    [self saveLocationWithoutEnabling];
     [self toggleLocation];
-    [self selectCoordinatePair:@"22, 114" expected:@"22.000000, 114.000000"];
-    [self tapWhenReady:self.app.buttons[@"location.save"]];
-    [self waitForAbsent:@"location.save"];
+    [self waitForElement:[self switchControl:@"location.enabled"] matching:[NSPredicate predicateWithFormat:@"value == '1'"]];
     [self setShortcutEnabled:YES];
     [self openLiveControls];
     [self tapWhenReady:self.app.buttons[@"location.joystickToggle"]];
@@ -332,11 +342,7 @@
 }
 
 - (void)testMapBaselineAndDraftRemainIndependentWhenSavedOrCurrent {
-    [self tapWhenReady:self.app.buttons[@"location.choose"]];
-    [self selectCoordinatePair:@"22, 114" expected:@"22.000000, 114.000000"];
-    [self tapWhenReady:self.app.buttons[@"location.save"]];
-    [self waitForAbsent:@"location.save"];
-    [self waitForElement:[self switchControl:@"location.enabled"] matching:[NSPredicate predicateWithFormat:@"value == '0'"]];
+    [self saveLocationWithoutEnabling];
 
     for (NSNumber *enabled in @[@NO, @YES]) {
         if (enabled.boolValue) {
