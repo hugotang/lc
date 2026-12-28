@@ -1,4 +1,35 @@
-# Upstream sync — 3.8.50
+# Upstream sync — 3.8.51
+
+On 2026-12-28, merge `7d9503a` brought in 11 commits after `8db9124` from `LiveContainer/LiveContainer` main through `527ea7ec64b4a2ac9de4016cc7d20969a32e81f1`. Upstream adds a UIKit app grid, add-ons, editable tabs with badges and a startup tab, storage sorting, signing on tweak import and multi-LC support for any detected app group. The Sources tab now comes from the bundled Source Manager add-on.
+
+Before the merge, `6662397` capped automatic virtual window restarts at three per minute per account. It also guards against stale TapSync and helper callbacks and moves the Dock and overlays to the new host together. Location polling separates simulated and system history and observes authorization changes for clients without a delegate. Private/shared moves flush pending joystick coordinates, honor a newer selection from another account and move the bundle last. A failed move rolls back completed steps in reverse order and reports any rollback errors.
+
+The primary LC uses the old custom order to initialize separate visible and hidden grids. Upstream retired the automatic sort menu and added drag ordering. Search and the Shared, Private and Requires JIT filters run after ordering. Editing requires a full section, and secondary copies and the share extension read the saved order. The new install path merges display, audio and location preferences before removing the old bundle and sets the loader and helper options before signing. Workspace URLs take priority over add-on routing. Source Manager retains lazy loading, cached data and download sizes.
+
+The catalog retains all 686 existing entries and adds 15 upstream entries with English and Simplified Chinese translations. Packaging appends the complete `Open SideStore` switch to `Settings.bundle` as one dictionary alongside the add-on and debugger controls.
+
+The pre-merge run at `6662397` and merge run at `7d9503a` exposed intermittent location setup failures. On the merge, GitHub reported macOS runner shortages on attempts 1 and 3. The first iPad case timed out waiting for the coordinate button on attempt 1 and launching the host on attempt 2. All seven iPad cases passed on attempt 4. [Pre-merge CI 52225755541](https://github.com/hugotang/lc/actions/runs/52225755541) · [Merge CI 52227503898](https://github.com/hugotang/lc/actions/runs/52227503898)
+
+On iPhone, the second attempt at `7d9503a` reached the compact joystick. XCTest paused for about 45 seconds between its interruption check and tap synthesis. The tap targeted the center of the exposed shortcut switch, which stayed on in recordings and accessibility snapshots. Attempts 3 and 4 timed out earlier, with the initial location switch still off. In a second failure on attempt 4, the map showed the Coordinates button while the accessibility query timed out. Later cases enabled location and saved a point successfully. The logs, recordings and tap events are retained. The reason for the missed switch taps remains open.
+
+Test-only follow-up `b77930c` shares the saved-point setup with the map baseline case. The compact test saves a point through Choose Location, checks the off-to-on transition, opens the joystick and requires one tap on the exposed shortcut switch to turn it off. The test waits up to 60 seconds for the Coordinates button to appear before checking that it is enabled and hittable. Separate tests still cover opening the picker directly from the switch, canceling it and committing a point.
+
+Source `b77930c1473cf1a60f98c6c7ce361defe2fd981d` passed all five required jobs on **attempt 4** with Xcode 26.2. The Release archive and **20 command-line test steps** passed, including grid migration, filter composition, recovery, replacement preferences, helpers and Security signing. **237 simulator executions** passed with zero failures. Input/window tests ran 201 cases on iPad and seven on iPhone, Dock ran 14 on iPad and one on iPhone, and location ran seven on each device. Both devices passed the single-tap shortcut check. [macOS CI 52243790888](https://github.com/hugotang/lc/actions/runs/52243790888)
+
+GitHub reported macOS arm64 capacity limits on the first three attempts. Dock ran on attempt 1, the build ran on attempt 2 and the three remaining simulator jobs ran on attempt 4. Each job passed the first time it acquired a runner. The push workflow skipped Nightly Release. The documentation-only follow-up records the tested IPA source.
+
+The build log contains 18 warnings from the helper test fixture and 17 archive warnings, including Swift concurrency, deprecated APIs and unused values. The packaging script logged two missing cleanup paths (`.zsign_cache` and `payloadlc/Payload`). GitHub also reported the Node 20 deprecation for `actions/upload-artifact@v4`.
+
+Each downloaded IPA reports **3.8.51** in both version fields and `Release (codex/monsterstrike-resource-compaction/b77930c)` in `LCVersionInfo`. Verification covered ZIP CRC, host and extension executables, the shared frameworks, Security.framework linkage, both Music Haptics flags, the Source Manager dylib and compiled Launch App intent metadata. The packages include 701 English, 698 Simplified Chinese and 651 Traditional Chinese catalog entries. The ordinary package has two complete settings switches. The SideStore variant has three and includes its app group, embedded app, support framework and widget.
+
+| IPA | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `LiveContainer+SideStore.ipa` | 22,848,056 | `6e6a5b396600fdc58c916389cf1a70793881b3bf7bb3c660292201cd403b4a7e` |
+| `LiveContainer.ipa` | 3,891,227 | `4f2c375578ae9747a674ed80385d51543c72344efbabe1eacbd1c33ab1f3386b` |
+
+Device checks remain open for grid gestures, add-on tabs, signing and JIT, LC2/LC3 helper launches, native and virtual window recovery under system termination, real location permission changes, storage moves and Shortcuts delivery.
+
+## Previous upstream sync — 3.8.50
 
 Integrates `LiveContainer/LiveContainer` main through `8db91242de6e8aba139bbb97dcd897dc7ea6294b`, checked on 2026-12-20. The three upstream commits add `LCParseMachO` slice-size propagation and `LC_CODE_SIGNATURE` repair in `CodeSigner` (`5c4900e`, #1794), multi-slice `MH_DYLIB` handling and `NSError`-based certificate validation (`213be7e`, #1802/#1803/#1805), and hidden-banner tap and ShareExtension bookmark fixes (`8db9124`, #1797). Version **3.8.50** follows the verified 3.8.49 signer integration.
 
