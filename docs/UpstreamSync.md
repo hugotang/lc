@@ -1,4 +1,27 @@
-# Upstream sync — 3.8.51
+# Upstream sync — 3.8.52
+
+On 2027-01-02, merge `d5d487d` integrated `9e6197d`, the only commit on `LiveContainer/LiveContainer` main since `527ea7e`. Users can switch between a grid and a list of apps. The list supports sorting by name in either direction, installation date or last launch. App settings now show the bundle identifier and version. The merge also brings the upstream HTTP configuration and the loader fix that restores read-only protection. [Upstream 9e6197d](https://github.com/LiveContainer/LiveContainer/commit/9e6197ddd64550d3a03fcfaead6dba5ca06fbe3a)
+
+Each section starts in its saved custom order. The list then applies the selected sort. Both layouts apply search and the Shared, Private and Requires JIT filters. Requires JIT includes 32-bit guests. Locked apps stay out of search results and counts. To reorder apps, open the primary LC, select custom order and clear search and filters. In list view, also select Edit Layout. Rows reserve room for remarks and container names. The catalog adds Traditional Chinese layout and version strings and localized VoiceOver labels for locked, shared and signing states.
+
+Eight portable C suites and the Swift grid tests passed locally. A Swift 6.2 harness using Foundation model doubles and the merged ordering and filtering code checked 5,040 combinations of layout, sorting, filters, visibility and editing permissions.
+
+Source `d5d487d39273d7ecbf902a34924ced90069f23e0` passed all five required jobs on **attempt 3** with Xcode 26.2. The Release archive and **20 command-line test steps** passed. The **237 simulator executions** covered input and window controls (201 on iPad and seven on iPhone), Dock gestures (14 on iPad and one on iPhone) and location (seven per device). Both devices passed the single-tap shortcut check with the compact joystick open. [macOS CI 53168537643](https://github.com/hugotang/lc/actions/runs/53168537643)
+
+The build, input/window tests and iPad location passed on attempt 1. Dock could not acquire a macOS arm64 runner on attempt 1. One iPad Dock case timed out waiting for four web guests on attempt 2. The iPhone compact joystick test timed out during setup on both attempts, first waiting for the location switch to turn on after saving a point, then waiting for the keyboard Done button. Dock and iPhone location passed on the same source on attempt 3. The cause of the timeouts remains open.
+
+The Release log contains 18 helper fixture warnings and 17 archive warnings. Packaging reported two missing cleanup paths (`.zsign_cache` and `payloadlc/Payload`). GitHub flagged the Node 20 runtime used by `actions/upload-artifact@v4`. The push workflow skipped Nightly Release.
+
+Both IPAs report **3.8.52** in the two version fields and `Release (codex/monsterstrike-resource-compaction/d5d487d)` in `LCVersionInfo`. Checks covered ZIP CRC, executable files, Security.framework linkage, Music Haptics, Source Manager, Launch App intent metadata, HTTP and background task settings, and the SideStore app group, embedded app and widget. All 24 checked list and settings strings matched the source in English, Simplified Chinese and Traditional Chinese.
+
+| IPA | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `LiveContainer+SideStore.ipa` | 22,949,908 | `a0a98dfd522cdbf845f96d8ae272ba8618bfecf5d7457908b1d02a47da5371b7` |
+| `LiveContainer.ipa` | 3,913,934 | `63b703bceafdd86a88434664daec675a2f69f3169286f215b56eaeaa6a8d8577` |
+
+Physical device checks remain open for layout switching, list reordering, VoiceOver, guest HTTP requests, signing and JIT, helper launches, window recovery, location permissions and Shortcuts delivery.
+
+## Previous upstream sync — 3.8.51
 
 On 2026-12-28, merge `7d9503a` brought in 11 commits after `8db9124` from `LiveContainer/LiveContainer` main through `527ea7ec64b4a2ac9de4016cc7d20969a32e81f1`. Upstream adds a UIKit app grid, add-ons, editable tabs with badges and a startup tab, storage sorting, signing on tweak import and multi-LC support for any detected app group. The Sources tab now comes from the bundled Source Manager add-on.
 
