@@ -13,6 +13,27 @@ struct LCAppStorageItem: Identifiable {
     let containerDetails: [LCAppStorageContainerItem]
 }
 
+enum LCStorageAppSortOrder: Hashable {
+    case totalSize
+    case app(LCAppSortOrder)
+
+    var displayDateOrder: LCAppSortOrder {
+        self == .app(.installationDate) ? .installationDate : .lastLaunched
+    }
+
+    func precedes(_ lhs: LCAppStorageItem, _ rhs: LCAppStorageItem) -> Bool {
+        switch self {
+        case .totalSize:
+            if lhs.totalSize != rhs.totalSize {
+                return lhs.totalSize > rhs.totalSize
+            }
+            return LCAppSortOrder.alphabetical.precedes(lhs.appModel, rhs.appModel)
+        case .app(let order):
+            return order.precedes(lhs.appModel, rhs.appModel)
+        }
+    }
+}
+
 struct LCAppStorageContainerItem: Identifiable {
     let id: UUID
     let name: String
@@ -230,12 +251,7 @@ final class LCStorageManagementModel: ObservableObject {
             }
         }
 
-        return appItems.sorted {
-            if $0.totalSize == $1.totalSize {
-                return ($0.appModel.displayName).localizedCaseInsensitiveCompare($1.appModel.displayName) == .orderedAscending
-            }
-            return $0.totalSize > $1.totalSize
-        }
+        return appItems
     }
 
     nonisolated private static func calculateCombinedSize(of urls: [URL]) async throws -> Int64 {

@@ -375,13 +375,18 @@ struct LCTweakFolderView : View {
                 }
                 let toPath = self.baseUrl.appendingPathComponent(fileUrl.lastPathComponent)
                 try fm.moveItem(at: fileUrl, to: toPath)
-                LCParseMachO((toPath.path as NSString).utf8String, false) { path, header, _, _ in
+                LCParseMachO((toPath.path as NSString).utf8String, false) { path, header, _, _, _ in
                     LCPatchAddRPath(path, header);
                 }
 
                 let isFramework = toPath.lastPathComponent.hasSuffix(".framework")
                 let isTweak = toPath.lastPathComponent.hasSuffix(".dylib")
                 self.tweakItems.append(LCTweakItem(fileUrl: toPath, isFolder: false, isFramework: isFramework, isTweak: isTweak, isEnabled: true))
+
+                try await LCUtils.signTweaks(tweakFolderUrl: toPath, force: true) { p in
+                    isTweakSigning = true
+                }
+                isTweakSigning = false
             }
         } catch {
             errorInfo = error.localizedDescription

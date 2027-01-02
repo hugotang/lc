@@ -226,11 +226,28 @@ struct LCStorageSummarySection: View {
 
 struct LCInstalledAppsSection: View {
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) var darkModeIcon = false
+    @State private var sortOrder: LCStorageAppSortOrder = .totalSize
     let breakdown: LCStorageBreakdown?
 
     var body: some View {
-        Section("lc.storage.installedApps".loc) {
+        Section {
             content
+        } header: {
+            HStack {
+                Text("lc.storage.installedApps".loc)
+                Spacer()
+                if let breakdown, !breakdown.appItems.isEmpty {
+                    Picker("lc.storage.sortBy".loc, selection: $sortOrder) {
+                        Text("lc.storage.totalSize".loc).tag(LCStorageAppSortOrder.totalSize)
+                        ForEach([LCAppSortOrder.alphabetical, .reverseAlphabetical, .installationDate, .lastLaunched], id: \.self) { order in
+                            Text(order.title).tag(LCStorageAppSortOrder.app(order))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .textCase(nil)
+                }
+            }
         }
     }
 
@@ -241,7 +258,7 @@ struct LCInstalledAppsSection: View {
                 Text("lc.storage.noAppStorageData".loc)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(breakdown.appItems, id: \.id) { appItem in
+                ForEach(breakdown.appItems.sorted(by: sortOrder.precedes)) { appItem in
                     appRow(appItem)
                 }
             }
@@ -261,8 +278,8 @@ struct LCInstalledAppsSection: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
 
-                    if let lastUsedAt = appItem.appModel.appInfo.lastLaunched {
-                        Text("lc.appList.sort.lastLaunched".loc + ": \(formatStorageDate(lastUsedAt))")
+                    if let date = sortOrder.displayDateOrder.date(for: appItem.appModel) {
+                        Text(sortOrder.displayDateOrder.title + ": \(formatStorageDate(date))")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

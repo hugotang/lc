@@ -15,21 +15,23 @@ extension LCUtils {
             return
         }
         let fm = FileManager.default
+        var isFolder :ObjCBool = false
         // a disabled folder is renamed to .disabled; skip it, it gets signed again once re-enabled
-        if !fm.fileExists(atPath: tweakFolderUrl.path) {
+        if !fm.fileExists(atPath: tweakFolderUrl.path, isDirectory: &isFolder) {
             let disabledUrl = tweakFolderUrl.deletingLastPathComponent().appendingPathComponent(tweakFolderUrl.lastPathComponent + ".disabled")
-            if fm.fileExists(atPath: disabledUrl.path) {
+            if fm.fileExists(atPath: disabledUrl.path, isDirectory: &isFolder) {
                 return
             }
-        }
-        var isFolder :ObjCBool = false
-        if(fm.fileExists(atPath: tweakFolderUrl.path, isDirectory: &isFolder) && !isFolder.boolValue) {
-            return
         }
         
         // check if re-sign is needed
         // if signature is invalid, we need to re-sign. dylib and framework's main binary are supported
-        let fileURLs = try fm.contentsOfDirectory(at: tweakFolderUrl, includingPropertiesForKeys: nil)
+        let fileURLs : [URL]
+        if isFolder.boolValue {
+            fileURLs = try fm.contentsOfDirectory(at: tweakFolderUrl, includingPropertiesForKeys: nil)
+        } else {
+            fileURLs = [tweakFolderUrl]
+        }
 
         var filesToSign: [URL] = []
         
@@ -70,7 +72,7 @@ extension LCUtils {
         }
         
         try await withUnsafeThrowingContinuation({ c in
-            let progress = signFilesWithZSign(with: filesToSign) { success, error in
+            let progress = signFiles(with: filesToSign) { success, error in
                 if(success) {
                     c.resume()
                     return
@@ -421,7 +423,7 @@ extension LCUtils {
         return false
     }
 
-    static func moveFilesAtomicallyAfterPreflight(_ moves: [(URL, URL)]) throws {
+    static func moveFilesAtomicallyAfterPreflight(_ moves: [(URL, URL)], beforeMove: () throws -> Void = {}) throws {
         let fileManager = FileManager.default
 
         var seenSources = Set<URL>()
@@ -503,15 +505,24 @@ extension LCUtils {
 
         // MARK: - Execute only after all preflight checks pass
 
-        for (source, destination) in normalizedMoves {
+        try beforeMove()
+        for (index, (source, destination)) in normalizedMoves.enumerated() {
             do {
                 try fileManager.moveItem(at: source, to: destination)
             } catch {
-                throw BatchMoveError.moveFailed(
-                    source: source,
-                    destination: destination,
-                    underlying: error
-                )
+                let failure = BatchMoveError.moveFailed(source: source, destination: destination, underlying: error)
+                // A destination may have become occupied since preflight. Undo
+                // only completed moves, without overwriting any new files.
+                var rollbackFailures: [BatchMoveError] = []
+                for (original, moved) in normalizedMoves.prefix(index).reversed() {
+                    do {
+                        try fileManager.moveItem(at: moved, to: original)
+                    } catch {
+                        rollbackFailures.append(.moveFailed(source: moved, destination: original, underlying: error))
+                    }
+                }
+                if rollbackFailures.isEmpty { throw failure }
+                throw ([failure] + rollbackFailures).map(\.localizedDescription).joined(separator: "\n")
             }
         }
     }
@@ -520,7 +531,7 @@ extension LCUtils {
         let sideStoreApp = LCAppModel(appInfo: BuiltInSideStoreAppInfo.shared, delegate: delegate)
         
         Task {
-            try await sideStoreApp.runApp(bundleIdOverride: "builtinSideStore", urlStr: urlStr)
+            try await sideStoreApp.runApp(multitask: false, bundleIdOverride: "builtinSideStore", urlStr: urlStr)
         }
     }
 }

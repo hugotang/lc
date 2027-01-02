@@ -49,9 +49,17 @@ struct LCAppSettingsView: View {
         Form {
             Section {
                 HStack {
-                    Text("lc.appSettings.bundleId".loc)
+                    Text("lc.jitlessDiag.bundleId".loc)
                     Spacer()
-                    Text(appInfo.relativeBundlePath)
+                    Text(model.bundleIdentifier)
+                        .foregroundColor(.gray)
+                        .multilineTextAlignment(.trailing)
+                        .textSelection(.enabled)
+                }
+                HStack {
+                    Text("lc.appSettings.version".loc)
+                    Spacer()
+                    Text(model.version)
                         .foregroundColor(.gray)
                         .multilineTextAlignment(.trailing)
                         .textSelection(.enabled)
@@ -62,6 +70,17 @@ struct LCAppSettingsView: View {
                     TextField("lc.appSettings.remarkPlaceholder".loc, text: $model.uiRemark)
                         .foregroundColor(.gray)
                         .multilineTextAlignment(.trailing)
+                }
+            }
+
+            Section {
+                HStack {
+                    Text("lc.appSettings.bundleId".loc)
+                    Spacer()
+                    Text(appInfo.relativeBundlePath)
+                        .foregroundColor(.gray)
+                        .multilineTextAlignment(.trailing)
+                        .textSelection(.enabled)
                 }
                 if !model.uiIsShared {
                     Menu {
@@ -94,7 +113,7 @@ struct LCAppSettingsView: View {
                 }
                 
                 if !model.uiIsShared {
-                    if LCUtils.isAppGroupAltStoreLike() || LCUtils.store() == .ADP {
+                    if LCSharedUtils.appGroupID() != nil {
                         Button("lc.appSettings.toSharedApp".loc) {
                             Task { await moveToAppGroup()}
                         }
@@ -144,6 +163,10 @@ struct LCAppSettingsView: View {
             
             
             Section {
+                Toggle(isOn: $model.uiHelperProcessesSupport) {
+                    Text("lc.appSettings.helperProcessesSupport".loc)
+                }
+                .disabled(model.uiIs32bit)
                 Toggle(isOn: $model.uiIsJITNeeded) {
                     Text("lc.appSettings.launchWithJit".loc)
                 }
@@ -206,32 +229,26 @@ struct LCAppSettingsView: View {
                     }
                 }
             } footer: {
-
                     if #available(iOS 26.0, *), model.uiIsJITNeeded {
                         Text("lc.appSettings.launchWithJitDesc".loc + "\n" + "lc.appSettings.jit26.scriptDesc".loc)
 
                     } else {
                         Text("lc.appSettings.launchWithJitDesc".loc)
                     }
-                
             }
 
             Section {
-                Toggle(isOn: $model.uiIsLocked) {
-                    Text("lc.appSettings.lockApp".loc)
-                }
-                .onChange(of: model.uiIsLocked, perform: { newValue in
-                    Task { await model.setLocked(newLockState: newValue) }
-                })
+                Toggle("lc.appSettings.lockApp".loc, isOn: Binding(
+                    get: { model.uiIsLocked },
+                    set: { value in Task { await model.setLocked(newLockState: value) } }
+                ))
 
                 if model.uiIsLocked {
-                    Toggle(isOn: $model.uiIsHidden) {
-                        Text("lc.appSettings.hideApp".loc)
-                    }
-                    .onChange(of: model.uiIsHidden, perform: { _ in
-                        Task { await toggleHidden() }
-                    })
-                    .transition(.opacity.combined(with: .slide)) 
+                    Toggle("lc.appSettings.hideApp".loc, isOn: Binding(
+                        get: { model.uiIsHidden },
+                        set: { value in Task { await model.setHidden(value) } }
+                    ))
+                    .transition(.opacity.combined(with: .slide))
                 }
             } footer: {
                 if model.uiIsLocked {
@@ -240,6 +257,19 @@ struct LCAppSettingsView: View {
                 }
             }
             
+            Section {
+                NavigationLink {
+                    LCAppLocationSettingsView(model: model)
+                } label: {
+                    HStack {
+                        Label("lc.location.title".loc, systemImage: "mappin.and.ellipse")
+                        Spacer()
+                        Text((model.uiCustomLocation["enabled"] as? Bool == true ? "lc.location.on" : "lc.location.off").loc)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
             if #available(iOS 16.0, *) {
                 Section {
                     Picker(selection: $model.uiIsMultitaskModeSpecificed) {
@@ -249,6 +279,30 @@ struct LCAppSettingsView: View {
                     } label: {
                         Text("lc.appBanner.multitask".loc)
                     }
+                }
+                Section {
+                    NavigationLink {
+                        LCAppDisplaySettingsView(model: model)
+                    } label: {
+                        Text("lc.appSettings.displaySettings".loc)
+                    }
+                    .accessibilityIdentifier("displaySettings.open")
+                }
+                Section {
+                    Toggle(isOn: $model.uiForceAmbientAudio) {
+                        Text("lc.appSettings.forceAmbientAudio".loc)
+                    }
+                    .disabled(model.uiDontInjectTweakLoader)
+                } footer: {
+                    Text("lc.appSettings.forceAmbientAudioDesc".loc)
+                }
+                Section {
+                    Toggle(isOn: $model.uiKeepBackgroundAudio) {
+                        Text("lc.appSettings.keepBackgroundAudio".loc)
+                    }
+                    .disabled(model.uiDontInjectTweakLoader)
+                } footer: {
+                    Text("lc.appSettings.keepBackgroundAudioDesc".loc)
                 }
             }
             
@@ -311,6 +365,11 @@ struct LCAppSettingsView: View {
                 }
                 Toggle(isOn: $model.uiFixLocalNotification) {
                     Text("lc.appSettings.fixLocalNotification".loc)
+                }
+                if #available(iOS 26.0, *) {
+                    Toggle(isOn: $model.uiFixBackgroundTaskIdentifiers) {
+                        Text("lc.appSettings.fixBackgroundTaskIdentifiers".loc)
+                    }
                 }
                 Toggle(isOn: $model.uiUseLCBundleId) {
                     Text("lc.appSettings.useLCBundleId".loc)
@@ -607,6 +666,20 @@ struct LCAppSettingsView: View {
         }
     }
 
+    @MainActor
+    private func moveAppFiles(to directory: URL, otherMoves: [(URL, URL)]) throws {
+        let bundle = URL(fileURLWithPath: appInfo.bundlePath())
+        let oldPath = bundle.resolvingSymlinksInPath().path
+        let destination = directory.appendingPathComponent(appInfo.relativeBundlePath)
+        // Move the bundle last so a failed data or tweak move leaves the session at its original path.
+        try LCUtils.moveFilesAtomicallyAfterPreflight(otherMoves + [(bundle, destination)]) {
+            guard LCLocationSession.prepareForMove(path: oldPath) else { throw "lc.location.saveFailed".loc }
+        }
+        appInfo.setBundlePath(destination.path)
+        LCLocationSession.invalidate(path: oldPath)
+    }
+
+    @MainActor
     func moveToAppGroup() async {
         for container in appInfo.containers {
             if let runningLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) {
@@ -622,12 +695,7 @@ struct LCAppSettingsView: View {
         
         do {
             try LCPath.ensureAppGroupPaths()
-
-            var moves: [(URL, URL)] = [];
-            moves.append((
-                URL(fileURLWithPath: appInfo.bundlePath()),
-                LCPath.lcGroupBundlePath.appendingPathComponent(appInfo.relativeBundlePath)
-            ))
+            var moves: [(URL, URL)] = []
             for container in model.uiContainers {
                 if container.storageBookMark != nil {
                     continue
@@ -645,7 +713,7 @@ struct LCAppSettingsView: View {
                 ))
             }
             
-            try LCUtils.moveFilesAtomicallyAfterPreflight(moves)
+            try moveAppFiles(to: LCPath.lcGroupBundlePath, otherMoves: moves)
             
             for container in model.uiContainers {
                 if container.storageBookMark != nil {
@@ -663,7 +731,6 @@ struct LCAppSettingsView: View {
                 })
             }
             
-            appInfo.setBundlePath(LCPath.lcGroupBundlePath.appendingPathComponent(appInfo.relativeBundlePath).path)
             appInfo.isShared = true
             model.uiIsShared = true
         } catch {
@@ -673,6 +740,7 @@ struct LCAppSettingsView: View {
         
     }
     
+    @MainActor
     func movePrivateDoc() async {
         for container in appInfo.containers {
             if let runningLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) {                
@@ -687,11 +755,7 @@ struct LCAppSettingsView: View {
         }
         
         do {
-            var moves: [(URL, URL)] = [];
-            moves.append((
-                URL(fileURLWithPath: appInfo.bundlePath()),
-                LCPath.bundlePath.appendingPathComponent(appInfo.relativeBundlePath)
-            ))
+            var moves: [(URL, URL)] = []
             for container in model.uiContainers {
                 if container.storageBookMark != nil {
                     continue
@@ -708,7 +772,7 @@ struct LCAppSettingsView: View {
                 ))
             }
             
-            try LCUtils.moveFilesAtomicallyAfterPreflight(moves)
+            try moveAppFiles(to: LCPath.bundlePath, otherMoves: moves)
             
             for container in model.uiContainers {
                 if container.storageBookMark != nil {
@@ -721,7 +785,6 @@ struct LCAppSettingsView: View {
                 model.uiTweakFolder = tweakFolder
             }
             
-            appInfo.setBundlePath(LCPath.bundlePath.appendingPathComponent(appInfo.relativeBundlePath).path)
             appInfo.isShared = false
             model.uiIsShared = false
             for container in model.uiContainers {
@@ -750,10 +813,6 @@ struct LCAppSettingsView: View {
             errorInfo = error.localizedDescription
             return
         }
-    }
-    
-    func toggleHidden() async {
-        await model.toggleHidden()
     }
     
     func forceResign() async {
